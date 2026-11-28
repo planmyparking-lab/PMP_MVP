@@ -20,7 +20,8 @@ Safety rules built in (and asserted by `scripts/deploy-workflows.test.mjs`, whic
 
 - No deploy workflow has a `pull_request` trigger, a branch trigger for production, or `workflow_dispatch`.
 - Every action is pinned to a full commit SHA; the workflow token is `contents: read` (plus `checks: read` and
-  `deployments: read` for the release-verification job only, to read CI check runs and the staging-deploy record).
+  `statuses: read` for the release-verification job only, to read CI check runs and the `staging-deploy` commit status;
+  the staging job additionally has `statuses: write`, to post that status).
 - Secrets reach a job only through its `env:` mapping, by the names in `ops/secrets-inventory.md`
   (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD` as secrets; `SUPABASE_PROJECT_REF`, and `CONSOLE_URL` on staging
   only, as variables). No script interpolates a secret.

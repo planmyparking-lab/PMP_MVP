@@ -54,7 +54,7 @@ jobs:
           # the automatic Deployment record GitHub creates for a job that uses the `environment:` key, which for a
           # workflow_run-triggered job is recorded against the wrong SHA when two merges queue close together (see
           # the script's own comment).
-          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/statuses" --jq '.[]' | node scripts/verify-staging-deploy.mjs
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/statuses?per_page=100" --jq '.[]' | node scripts/verify-staging-deploy.mjs
 
   deploy:
     name: deploy-production
