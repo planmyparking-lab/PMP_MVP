@@ -155,7 +155,7 @@ peak-hour heatmap, stay distribution, override counts by IC-01 reason code, shif
 
 ## 5. Other exact Console write requests
 
-These are requests from `docs/team/member-03-anamika.md`; they are not implemented in this change.
+These are requests from `docs/team/member-03-anamika.md`.
 
 ```sql
 public.set_staff_pin(p_staff_id uuid, p_pin text) returns void
@@ -166,6 +166,11 @@ returns table (code text, expires_at timestamptz)
 
 Both functions derive the actor and facility authorization from the authenticated session, never log the PIN or
 enrollment code, and leave no plaintext PIN in a table.
+
+`set_staff_pin` is implemented (OQ-74, resolved 29 Nov 2026): `supabase/migrations/0013_set_staff_pin.sql`, PBKDF2-HMAC-SHA256
+(100 000 iterations, random 16-byte salt, 32-byte key, hex-encoded) — see OQ-74 for why this algorithm over bcrypt.
+Its Gate app offline-verification counterpart is not built by this change (Nikhil). `create_enrollment_code` is not
+implemented in this change.
 
 ```text
 public.shift_reviews
