@@ -4,10 +4,11 @@ Owner: Akanksha (Member 04). Release process from REL-01 (`docs/team/member-01-a
 deploys staging; a release tag deploys production after manual approval. Workflow names and the `v*` tag follow
 CLD-09 (`docs/team/member-04-akanksha.md`).
 
-**Status: live on staging.** The `staging` Supabase project, GitHub environment and deploy secrets exist (CLD-01);
-`deploy-staging.yml` has run for real against it (`docs/development/github-repository-settings.md` D1-D2). Production
-(`deploy-prod.yml`) is implemented and gated the same way, but the `production` Supabase project has never had a
-migration applied, and the release-tag path (OQ-71) needs `RELEASE_TAG_PAT` set before a tag can even reach it.
+**Status: both workflows have run for real.** The `staging` and `production` Supabase projects, GitHub environments
+and deploy secrets all exist (CLD-01); `deploy-staging.yml` has applied `0001`-`0012` to staging, and `deploy-prod.yml`
+has applied the same migrations to production end-to-end through a real release tag (OQ-71, 28 Nov 2026,
+run 46169453978) — the first production deploy of any kind. No sign-in or other check has run against production
+yet, unlike staging (OQ-70).
 
 ## What each workflow does
 
