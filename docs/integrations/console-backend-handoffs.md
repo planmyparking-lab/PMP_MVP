@@ -150,8 +150,17 @@ hourly: facility, one unambiguous hour-start value, entries, exits
 ```
 
 Do not derive UPI as total minus cash. The report adapter additionally needs utilisation by zone, revenue by mode,
-peak-hour heatmap, stay distribution, override counts by IC-01 reason code, shift variances and conflicts. Exact
-`v_report_*` names and columns remain open because OQ-19 and OQ-45 are unresolved; no view shape is invented here.
+peak-hour heatmap, stay distribution, override counts by IC-01 reason code, shift variances and conflicts.
+
+Decided (OQ-75, resolved 29 Nov 2026): these are extensions to `public.report_data()` (`supabase/migrations/0013_report_data.sql`,
+PR #78), not separate `v_report_*` views. Revenue by mode and an hourly entries/exits array are already returned,
+read from the existing `v_daily_kpis`/`v_hourly` views (0009); the remaining sections' data already exists in tables
+built for other reasons (override counts: `events` where `type = 'OVERRIDE'`, grouped by reason code; shift
+variances: `shift_reviews`; conflicts: `sync_conflicts`/`conflict_resolutions`; utilisation by zone and stay
+distribution need a new aggregate query over `events`/`open_sessions`, not a new table). A named view that only this
+one caller would ever query is unnecessary infrastructure once the SECURITY DEFINER JSON-returning function pattern
+already exists; `v_report_*` is dropped as a name. What each section's exact numbers should mean to an owner is still
+OQ-19, unresolved and separate from this.
 
 ## 5. Other exact Console write requests
 
