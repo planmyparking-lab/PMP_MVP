@@ -4,10 +4,11 @@ Owner: Akanksha (Member 04). Release process from REL-01 (`docs/team/member-01-a
 deploys staging; a release tag deploys production after manual approval. Workflow names and the `v*` tag follow
 CLD-09 (`docs/team/member-04-akanksha.md`).
 
-**Status: the database part is implemented and switched off.** No Supabase project, GitHub environment or deploy
-secret exists yet (CLD-01), so nothing has been deployed and neither workflow has run on GitHub. They stay skipped
-until an administrator completes the "Deployment environments" checklist in
-[github-repository-settings.md](github-repository-settings.md) and sets the repository variable `DEPLOY_ENABLED`.
+**Status: both workflows have run for real.** The `staging` and `production` Supabase projects, GitHub environments
+and deploy secrets all exist (CLD-01); `deploy-staging.yml` has applied `0001`-`0012` to staging, and `deploy-prod.yml`
+has applied the same migrations to production end-to-end through a real release tag (OQ-71, 28 Nov 2026,
+run 46169453978) — the first production deploy of any kind. No sign-in or other check has run against production
+yet, unlike staging (OQ-70).
 
 ## What each workflow does
 
