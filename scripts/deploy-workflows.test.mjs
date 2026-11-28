@@ -134,3 +134,10 @@ test("migrations are previewed before they are applied", () => {
     assert.ok(dry > 0 && apply > dry, name);
   }
 });
+
+test("the staging-deploy status gate has exactly the permissions it needs, and reads every page of statuses", () => {
+  assert.match(staging, /^ {6}statuses: write /m, "deploy-staging.yml posts the status");
+  assert.match(production, /^ {6}statuses: read$/m, "deploy-prod.yml verify-release reads it");
+  assert.doesNotMatch(production, /statuses: write|deployments:/);
+  assert.match(production, /gh api --paginate "[^"]*\/statuses\?per_page=100"/);
+});
