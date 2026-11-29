@@ -67,8 +67,10 @@ public.resolve_conflict(
 
 The function must derive `resolved_by` from `auth.uid()`, lock the conflict, check facility membership, validate the
 action against the conflict type, insert the audit row and update `sync_conflicts` in one transaction. It must reject
-an already-resolved conflict and must never update or delete `events`. Whether `ADD_NOTE` changes the conflict to
-`RESOLVED` is deliberately blocked on OQ-49.
+an already-resolved conflict and must never update or delete `events`. Implemented in
+`supabase/migrations/0013_resolve_conflict.sql` (OQ-49, resolved 29 Nov 2026): `ADD_NOTE` never changes the conflict
+to `RESOLVED`; every other action does, exactly once, rejecting a second closing action on an already-resolved
+conflict.
 
 Requested policy: owners and managers may call the function only for an allowed facility and may select its
 resolution rows. Guards, devices and anonymous users receive no access. Direct table inserts are unnecessary if the
