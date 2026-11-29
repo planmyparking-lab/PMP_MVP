@@ -13,7 +13,7 @@ import { useHealth, useI18n } from "../src/ui/useSyncState";
 import { usePortRequired } from "../src/ui/port";
 import { BigButton, KVRow, Muted, Note, Screen } from "../src/ui/ui";
 import { translationParity } from "../src/i18n/config";
-import { ACTIVE_SAFETY_LIMIT_MODE } from "../src/domain/zoneCount";
+import { ZONE_COUNT_BUFFER } from "../src/domain/zoneCount";
 
 /**
  * Status screen (GATE-12 sequences 1-5): SYNC-06 queue metrics, device facts, config source and
@@ -102,7 +102,7 @@ export default function StatusScreen() {
       <KVRow label={t("status.configSource")} value={t("status.configSourceDev")} />
       <KVRow
         label={t("status.safetyLimitMode")}
-        value={t(`zoneCount.safetyLimitMode.${ACTIVE_SAFETY_LIMIT_MODE}`)}
+        value={t("zoneCount.safetyLimitRule", { buffer: ZONE_COUNT_BUFFER })}
       />
       <KVRow
         label={t("status.configIssues")}

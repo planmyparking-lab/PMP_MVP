@@ -9,11 +9,8 @@
  * represent the submitted data; the screen writes it through writeEvent (see app/zone-count.tsx).
  */
 
-/** The only safety limit rule (OQ-43). Kept as a named value for the status and diagnostics screens. */
-export type SafetyLimitMode = "ABSOLUTE_PLUS_50";
-export const ACTIVE_SAFETY_LIMIT_MODE: SafetyLimitMode = "ABSOLUTE_PLUS_50";
-
-/** How far above capacity a count may go before it is refused. */
+/** How far above capacity a count may go before it is refused (OQ-43). The status screen and the
+ * diagnostics export read this same value, so the label can never disagree with the rule. */
 export const ZONE_COUNT_BUFFER = 50;
 
 export type ZoneCountValidation =

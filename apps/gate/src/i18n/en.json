@@ -182,9 +182,7 @@
     "aboveSafetyLimit": "More than the allowed maximum",
     "baseline": "Count baseline {{time}}",
     "defaultShiftLength": "8-hour default",
-    "safetyLimitMode": {
-      "ABSOLUTE_PLUS_50": "Capacity +50"
-    },
+    "safetyLimitRule": "Capacity +{{buffer}}",
     "unknownSystem": "System count unavailable — no occupancy snapshot; the count is not saved"
   },
   "banner": {

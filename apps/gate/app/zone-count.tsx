@@ -9,7 +9,7 @@ import { zoneReminderTimes } from "../src/notifications/zoneReminders";
 import { istClockTime } from "../src/domain/istClock";
 import { useOccupancy, useI18n } from "../src/ui/useSyncState";
 import { usePortRequired } from "../src/ui/port";
-import { haptic } from "../src/ui/haptics";
+import { hapticAboveCapacityConfirm } from "../src/ui/haptics";
 import { BigButton, Field, KVRow, Muted, Note, P, Screen, ToggleRow } from "../src/ui/ui";
 
 /**
@@ -54,6 +54,7 @@ export default function ZoneCountScreen() {
         : Number.NaN;
   const validation =
     zone !== null && actual !== null ? validateZoneCount(actual, zone.capacity) : null;
+  const safetyLimit = zone === null ? null : zoneSafetyLimit(zone.capacity);
   const gap =
     zone !== null && actual !== null && Number.isInteger(actual) && systemCount !== null
       ? zoneGap(actual, systemCount)
@@ -80,7 +81,7 @@ export default function ZoneCountScreen() {
       // warn + confirm (above capacity needs a deliberate second action); the warning vibration
       // goes with the on-screen note, never instead of it (OQ-44)
       setConfirmedAbove(true);
-      haptic("ABOVE_CAPACITY_CONFIRM");
+      hapticAboveCapacityConfirm();
       return;
     }
     if (systemCount === null) {
@@ -148,7 +149,7 @@ export default function ZoneCountScreen() {
             }}
             inputMode="numeric"
           />
-          <Muted>{`${t("shift.threshold")}: 0…${String(zoneSafetyLimit(zone.capacity))}`}</Muted>
+          <Muted>{`${t("shift.threshold")}: 0…${String(safetyLimit)}`}</Muted>
           {validation !== null && !validation.ok && validation.issue === "ABOVE_SAFETY_LIMIT" && (
             <Note tone="danger">{t("zoneCount.aboveSafetyLimit")}</Note>
           )}

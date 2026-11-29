@@ -19,7 +19,7 @@ describe("safe timing diagnostics", () => {
     expect(exitTimingLine(500, 10, "WAIVED")).toBe("exit_ms=500 exit_save_ms=10 outcome=WAIVED");
   });
 
-  it("includes the active zone safety-limit mode in the support diagnostics blob", () => {
+  it("includes the zone count buffer (capacity + 50) in the support diagnostics blob", () => {
     const blob = JSON.parse(
       buildDiagnosticsBlob({
         appVersion: "1.0.0",
@@ -36,8 +36,8 @@ describe("safe timing diagnostics", () => {
         syncBlocked: false,
         generatedAt: "2026-10-26T00:00:00Z",
       }),
-    ) as { safetyLimitMode: string };
-    expect(blob.safetyLimitMode).toBe("ABSOLUTE_PLUS_50");
+    ) as { zoneCountBuffer: number };
+    expect(blob.zoneCountBuffer).toBe(50);
   });
 
   it("exports only the latest 100 scrubbed log lines, oldest first", () => {

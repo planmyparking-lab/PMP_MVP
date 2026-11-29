@@ -182,9 +182,7 @@
     "aboveSafetyLimit": "स्वीकृत अधिकतम से ज़्यादा",
     "baseline": "गिनती आधार {{time}}",
     "defaultShiftLength": "8 घंटे का डिफ़ॉल्ट",
-    "safetyLimitMode": {
-      "ABSOLUTE_PLUS_50": "क्षमता +50"
-    },
+    "safetyLimitRule": "क्षमता +{{buffer}}",
     "unknownSystem": "सिस्टम काउंट उपलब्ध नहीं — occupancy स्नैपशॉट नहीं मिला; काउंट सेव नहीं हुआ"
   },
   "banner": {
