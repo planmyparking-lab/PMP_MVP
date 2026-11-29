@@ -4,8 +4,11 @@ TypeScript types for the `public` schema (CLD-02, `supabase gen types typescript
 it by hand. This package has no consumers yet; the Console still uses `apps/console/src/lib/data/types.ts`.
 
 **Covers:** migrations `0001` to `0015` on `main` (15 tables, the views `staff_for_device`, `v_daily_kpis` and `v_hourly`,
-and the public functions). Check this against `supabase/migrations/` before relying on it: nothing in CI compares the
-two, so a migration merged after `0015` makes this file stale until it is regenerated.
+and the public functions, excluding trigger functions -- `supabase gen types` leaves those out too since they are not
+RPC-callable). `scripts/check-db-types.mjs` runs in CI (`db-tests`) and fails the build if a migration adds or renames
+a table, view or function that this file has no entry for, so staleness is caught rather than silently drifting --
+though it only checks that every live object has _an_ entry, not that each entry's shape (columns, arg types) is
+still correct; regenerating is still the only way to pick up a changed column or argument type.
 
 ## How this file was produced (27 Nov 2026; regenerated for 0012-0015 on 29 Nov 2026)
 

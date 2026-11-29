@@ -10,6 +10,7 @@
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { checkDbTypes } from "./check-db-types.mjs";
 import { evaluate, parseTap } from "./test-db.mjs";
 
 const DB = "pmp_ci";
@@ -95,6 +96,14 @@ async function main() {
     for (const m of sqlFiles("supabase/migrations", ".sql")) {
       await must(db, m.sql, `migration ${m.name}`);
       console.log(`applied ${m.name}`);
+    }
+
+    try {
+      await checkDbTypes((sql) => psql([...db, "-F", "|"], sql).then((r) => r.out));
+      console.log("packages/db-types/index.ts matches the applied migrations");
+    } catch (e) {
+      failed = true;
+      console.log(`FAILED packages/db-types: ${e.message}`);
     }
 
     for (const t of sqlFiles("supabase/tests", ".test.sql")) {
