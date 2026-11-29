@@ -14,6 +14,7 @@
 //
 // Fares follow the tariff rule JSON (IC-04) and are cross-checked against @pmp/domain fare() in
 // apps/console/test/demoSeed.test.ts.
+import { Buffer } from "node:buffer";
 import { pbkdf2Sync } from "node:crypto";
 
 export const SEED = 0x504d50; // "PMP"
@@ -311,8 +312,8 @@ export const FACILITIES = [
 ];
 
 /** Fixed demo PINs, documented here only (CON-11). Never reuse them anywhere real. */
-const STAFF_PINS = ["1111", "2222", "3333", "4444", "5555"];
-const PIN_ITERATIONS = 100_000;
+export const STAFF_PINS = ["1111", "2222", "3333", "4444", "5555"];
+export const PIN_ITERATIONS = 100_000;
 
 // ---- fare (IC-04 subset used by the demo tariffs: no night window, no minimum) --------------------------------
 
@@ -395,13 +396,26 @@ export function generate(seed = SEED) {
     const staffNames = [...spec.staff, ...(spec.formerStaff ? [spec.formerStaff] : [])];
     const staff = staffNames.map((name, i) => {
       const salt = rng.hex(32);
-      const hash = pbkdf2Sync(STAFF_PINS[i], salt, PIN_ITERATIONS, 32, "sha256").toString("hex");
+      // set_staff_pin() derives from the salt's raw bytes (extensions.gen_random_bytes, hex-encoded only for
+      // storage), and the Gate verifier hex-decodes pin_salt back to bytes before deriving (pinAuth.ts). Passing the
+      // hex STRING straight to pbkdf2Sync here would hash its ASCII characters instead of the decoded salt bytes --
+      // every seeded hash would then verify against nothing.
+      const hash = pbkdf2Sync(
+        STAFF_PINS[i],
+        Buffer.from(salt, "hex"),
+        PIN_ITERATIONS,
+        32,
+        "sha256",
+      ).toString("hex");
       return {
         id: refId(),
         name,
         active: name !== spec.formerStaff,
+        // Bare hex, matching set_staff_pin()'s stored format exactly (supabase/migrations/0015_set_staff_pin.sql) --
+        // no algorithm/iteration prefix, since the Gate app's offline verifier (PR #87) parses this column as a
+        // plain PBKDF2-HMAC-SHA256 hex digest, not a self-describing string.
         pinSalt: salt,
-        pinHash: `pbkdf2-sha256$${PIN_ITERATIONS}$${hash}`,
+        pinHash: hash,
       };
     });
     // 0 entry guard day, 1 entry guard night, 2 cashier day, 3 cashier night
