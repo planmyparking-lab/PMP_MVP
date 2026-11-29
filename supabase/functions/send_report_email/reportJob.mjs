@@ -24,18 +24,20 @@ const CADENCES = ["daily", "weekly", "monthly"];
 /** Returns the payload when it is well formed, or null. */
 export function parsePayload(body) {
   if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
-  const { job_run_id, cadence, facility_id, period_start, period_end } = body;
+  const { job_run_id, cadence, facility_id, period_start, period_end, attempt = 1 } = body;
   if (typeof job_run_id !== "string" || !UUID.test(job_run_id)) return null;
   if (typeof facility_id !== "string" || !UUID.test(facility_id)) return null;
   if (!CADENCES.includes(cadence)) return null;
   if (typeof period_start !== "string" || !DATE.test(period_start)) return null;
   if (typeof period_end !== "string" || !DATE.test(period_end)) return null;
+  if (!Number.isInteger(attempt) || attempt < 1 || attempt > 1000) return null;
   return {
     jobRunId: job_run_id,
     cadence,
     facilityId: facility_id,
     periodStart: period_start,
     periodEnd: period_end,
+    attempt,
   };
 }
 
@@ -84,6 +86,19 @@ async function fetchReport(deps, payload, format) {
 }
 
 /**
+ * A per-run, one-way tag for a recipient: the first 16 hex digits of SHA-256("<run id>:<email>"). job_runs.detail keeps
+ * these (never the address) so a retry can skip the people who were already emailed.
+ */
+export async function recipientTag(jobRunId, email) {
+  const bytes = new globalThis.TextEncoder().encode(`${jobRunId}:${email}`);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)]
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
  * deps = {
  *   config: { consoleUrl, routeSecret, resendKey, mailFrom },
  *   fetch, sleep,
@@ -110,14 +125,32 @@ export async function runReportJob(rawPayload, deps) {
     return { status: "ignored" };
   }
 
+  // Recipients already emailed by an earlier attempt of this run (tags, never addresses).
+  const alreadyDelivered = new Set(
+    Array.isArray(run.detail?.delivered) ? run.detail.delivered : [],
+  );
+
   const finish = async (status, detail) => {
-    await deps.db.finish(payload.jobRunId, status, detail);
+    try {
+      await deps.db.finish(payload.jobRunId, status, detail);
+    } catch {
+      // The row stays 'running'; run_report_job treats it as stale and tries again. Say so in the log.
+      deps.log({
+        event: "report.finish_failed",
+        job: run.job,
+        facility: payload.facilityId,
+        status,
+      });
+      return { status: "finish_failed" };
+    }
     deps.log({
       event: "report.job",
       job: run.job,
       facility: payload.facilityId,
       status,
       ...detail,
+      // The delivered tags are bookkeeping, not log material.
+      delivered: undefined,
     });
     return { status };
   };
@@ -127,6 +160,22 @@ export async function runReportJob(rawPayload, deps) {
     stage = "recipients";
     const recipients = await deps.db.recipients(payload.facilityId, payload.cadence);
     if (recipients.length === 0) return finish("skipped", { reason: "no_recipients" });
+
+    const tags = new Map();
+    for (const email of recipients) tags.set(email, await recipientTag(payload.jobRunId, email));
+    const pending = recipients.filter((email) => !alreadyDelivered.has(tags.get(email)));
+    const delivered = new Set([...alreadyDelivered]);
+    if (pending.length === 0) {
+      return finish("succeeded", {
+        files: FORMATS.length,
+        recipients: recipients.length,
+        sent: 0,
+        already_sent: recipients.length,
+        failed: 0,
+        attempt: payload.attempt,
+        delivered: [...delivered],
+      });
+    }
 
     stage = "route";
     const files = {};
@@ -151,31 +200,43 @@ export async function runReportJob(rawPayload, deps) {
     });
     let sent = 0;
     let failed = 0;
-    for (const email of recipients) {
+    for (const email of pending) {
       try {
         const res = await deps.fetch("https://api.resend.com/emails", {
           method: "POST",
           headers: {
             Authorization: `Bearer ${deps.config.resendKey}`,
             "Content-Type": "application/json",
-            // A retry of this run cannot send the same email twice.
-            "Idempotency-Key": `${payload.jobRunId}:${email}`,
+            // Resend answers 409 when a key is reused with a different body, and the signed links in the body change on
+            // every attempt. So the key names the attempt too: one attempt cannot send twice, and a retry is not refused.
+            // The people already emailed are skipped above, not left to this key.
+            "Idempotency-Key": `${payload.jobRunId}:${payload.attempt}:${email}`,
           },
           body: JSON.stringify({ from: deps.config.mailFrom, to: [email], ...mail }),
         });
-        if (res.ok) sent++;
-        else failed++;
+        if (res.ok) {
+          sent++;
+          delivered.add(tags.get(email));
+        } else failed++;
       } catch {
         failed++;
       }
     }
-    const detail = { files: FORMATS.length, recipients: recipients.length, sent, failed };
+    const detail = {
+      files: FORMATS.length,
+      recipients: recipients.length,
+      sent,
+      already_sent: alreadyDelivered.size,
+      failed,
+      attempt: payload.attempt,
+      delivered: [...delivered],
+    };
     return finish(
       failed === 0 ? "succeeded" : "failed",
       failed === 0 ? detail : { ...detail, reason: "email_failed" },
     );
   } catch (error) {
-    const detail = { reason: `${error?.stage ?? stage}_failed` };
+    const detail = { reason: `${error?.stage ?? stage}_failed`, delivered: [...alreadyDelivered] };
     if (typeof error?.code === "number" && error.code > 0) detail.http_status = error.code;
     return finish("failed", detail);
   }

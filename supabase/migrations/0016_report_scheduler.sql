@@ -1,4 +1,4 @@
--- 0015 (CLD-06, OQ-73): the database side of scheduled report email.
+-- 0016 (CLD-06, OQ-73): the database side of scheduled report email.
 --
 -- FLOW. pg_cron -> run_report_job(cadence) -> one HTTP POST per facility to the Edge Function `send_report_email`
 -- (supabase/functions/send_report_email) -> that function asks the Console report route (IC-08, CON-08) for the PDF and the
@@ -14,14 +14,18 @@
 --                      no policy: written by run_report_job and the Edge Function (service role), read by nobody else.
 --   reports bucket     private, created only when the storage schema exists (a plain Postgres, such as CI's, has none).
 --   run_report_job()   the cron entry point. Not callable by anon or authenticated.
+--   report_job_post()  the one place that calls net.http_post (a seam, so the dispatch failure path can be tested).
+--   report_run_retryable()  the single rule for when a failed or stale run may be started again.
 --   four cron jobs     daily 06:30 IST, weekly Monday 07:00 IST, monthly 1st 07:00 IST (pg_cron runs in UTC), plus an
 --                      hourly retry (report_retry), only when pg_cron is available.
 --
 -- CONFIGURATION IT NEEDS (credentials, so never in this file). Two Vault secrets, set once per environment:
 --   report_job_url   the Edge Function URL (https://<project>.supabase.co/functions/v1/send_report_email)
 --   report_job_key   the key the function expects in the Authorization header (a service-role JWT)
--- If either is missing, or pg_net is not installed, run_report_job records the facility's job_runs row as 'failed' with the
--- reason. It never skips silently. The Edge Function's own secrets are listed in its README.
+-- If either is missing the row is recorded 'failed' with reason vault_secrets_missing; if Vault itself cannot be read
+-- (permissions, a broken extension) it is 'failed' with reason vault_read_failed and the SQLSTATE, so the two are told
+-- apart. If pg_net is not installed or raises, the row is 'failed' with reason dispatch_failed. It never skips silently.
+-- The Edge Function's own secrets are listed in its README.
 --
 -- PERIODS. Computed in each facility's own timezone, for the period that has just ended: daily = yesterday, weekly = the
 -- previous Monday to Sunday, monthly = the previous calendar month. period_start is the idempotency date.
@@ -31,6 +35,14 @@
 -- and is re-dispatched exactly like a 'failed' one. The hourly report_retry job calls run_report_job(cadence, true), which
 -- touches ONLY existing failed or stale rows of the current period (it never starts a new run, so reports still go out at the
 -- scheduled time), because tomorrow's daily cron computes a different period_start and would never retry today's failure.
+--
+-- LIMITS. job_runs.attempts counts dispatches. A failed run is retried after a back-off of 10 minutes times the attempts so
+-- far, and never after 5 attempts; a run still 'running' after 30 minutes with 5 attempts is closed as 'failed' with reason
+-- attempts_exhausted. A persistent problem (a wrong REPORT_JOB_KEY, a down function) therefore ends as a visible failed row
+-- instead of retrying forever. To start an exhausted run again after fixing the cause: update job_runs set attempts = 0.
+--
+-- DELIVERY. The Edge Function records which recipients have been emailed in job_runs.detail->'delivered' (a per-run hash of
+-- each address, never the address), and a retry skips them. run_report_job keeps that list when it restarts a run.
 --
 -- NOT BUILT HERE (see OQ-73): the Resend bounce/complaint webhook and the CLD-10 alert on a failed run. job_runs is where
 -- both would read and write; a failed row is the signal until CLD-10 exists.
@@ -59,6 +71,8 @@ create table public.job_runs (
   detail jsonb not null default '{}'::jsonb,
   started_at timestamptz not null default now(),
   finished_at timestamptz,
+  -- How many times this run has been dispatched (the first dispatch is 1). Bounds the retries.
+  attempts integer not null default 0,
   check (period_end >= period_start),
   unique (job, facility_id, period_start)
 );
@@ -75,7 +89,44 @@ begin
   end if;
 end $$;
 
--- Starts one cadence's run for every facility. Returns how many facilities were started.
+-- The retry limits live here once. 5 attempts; back-off of 10 minutes per attempt already made; a run is stale after 30
+-- minutes in 'running'.
+create function public.report_job_max_attempts() returns integer
+language sql immutable
+set search_path = pg_catalog
+as 'select 5';
+
+create function public.report_run_retryable(p_status text, p_started timestamptz, p_finished timestamptz, p_attempts integer)
+returns boolean
+language sql stable
+set search_path = pg_catalog, public, pg_temp
+as $$
+  select p_attempts < public.report_job_max_attempts() and (
+    (p_status = 'failed' and coalesce(p_finished, p_started) <= now() - interval '10 minutes' * p_attempts)
+    or (p_status = 'running' and p_started < now() - interval '30 minutes')
+  )
+$$;
+revoke all on function public.report_job_max_attempts() from public, anon, authenticated;
+revoke all on function public.report_run_retryable(text, timestamptz, timestamptz, integer) from public, anon, authenticated;
+
+-- The only caller of net.http_post. A separate function so a test can replace it with one that raises.
+create function public.report_job_post(p_url text, p_key text, p_body jsonb) returns void
+language plpgsql
+set search_path = pg_catalog, public, pg_temp
+as $$
+begin
+  perform net.http_post(
+    url := p_url,
+    headers := jsonb_build_object('Content-Type', 'application/json', 'Authorization', 'Bearer ' || p_key),
+    body := p_body,
+    timeout_milliseconds := 5000
+  );
+end;
+$$;
+revoke all on function public.report_job_post(text, text, jsonb) from public, anon, authenticated;
+
+-- Starts one cadence's run for every facility. Returns how many facilities were dispatched. With p_retry_only it starts
+-- nothing new: it only restarts failed or stale runs of the current period (the hourly report_retry job).
 create function public.run_report_job(p_cadence text, p_retry_only boolean default false) returns integer
 language plpgsql
 security definer
@@ -86,10 +137,12 @@ declare
   v_job text;
   v_url text;
   v_key text;
+  v_vault_sqlstate text;
   v_local_today date;
   v_start date;
   v_end date;
   v_run uuid;
+  v_attempt integer;
   v_recipients integer;
   v_started integer := 0;
 begin
@@ -98,12 +151,21 @@ begin
   end if;
   v_job := p_cadence || '_report';
 
+  -- A run that went stale on its last allowed attempt will never be retried: make that visible as a failure.
+  update public.job_runs
+    set status = 'failed', finished_at = now(), detail = detail || '{"reason":"attempts_exhausted"}'::jsonb
+    where job = v_job and status = 'running' and attempts >= public.report_job_max_attempts()
+      and started_at < now() - interval '30 minutes';
+
   begin
-    select decrypted_secret into v_url from vault.decrypted_secrets where name = 'report_job_url';
-    select decrypted_secret into v_key from vault.decrypted_secrets where name = 'report_job_key';
+    if to_regclass('vault.decrypted_secrets') is not null then
+      select decrypted_secret into v_url from vault.decrypted_secrets where name = 'report_job_url';
+      select decrypted_secret into v_key from vault.decrypted_secrets where name = 'report_job_key';
+    end if;
   exception when others then
     v_url := null;
     v_key := null;
+    v_vault_sqlstate := sqlstate;
   end;
 
   for f in select id, timezone from public.facilities order by id loop
@@ -123,12 +185,14 @@ begin
       end if;
 
       if p_retry_only then
-        -- Retry pass: revive only a failed or stale run that already exists; start nothing new.
+        -- Retry pass: restart only a failed or stale run that already exists; start nothing new. The list of recipients
+        -- already emailed is kept so the retry skips them.
         update public.job_runs
-          set status = 'running', detail = '{}'::jsonb, started_at = now(), finished_at = null
+          set status = 'running', attempts = attempts + 1, started_at = now(), finished_at = null,
+              detail = jsonb_build_object('delivered', coalesce(detail -> 'delivered', '[]'::jsonb))
           where job = v_job and facility_id = f.id and period_start = v_start
-            and (status = 'failed' or (status = 'running' and started_at < now() - interval '30 minutes'))
-        returning id into v_run;
+            and public.report_run_retryable(status, started_at, finished_at, attempts)
+        returning id, attempts into v_run, v_attempt;
         if v_run is null then
           continue;
         end if;
@@ -144,41 +208,51 @@ begin
         continue;
       end if;
 
-      -- The idempotency key: a second invocation for the same period finds the row and does nothing,
-      -- unless the earlier attempt failed or went stale (running for over 30 minutes), in which case it is retried.
+      -- The idempotency key: a second invocation for the same period finds the row and does nothing, unless the earlier
+      -- attempt failed or went stale and is due for another try (see report_run_retryable).
       if v_run is null then
-        insert into public.job_runs (job, facility_id, period_start, period_end, status)
-        values (v_job, f.id, v_start, v_end, 'running')
+        insert into public.job_runs (job, facility_id, period_start, period_end, status, attempts)
+        values (v_job, f.id, v_start, v_end, 'running', 1)
         on conflict (job, facility_id, period_start) do update
-          set status = 'running', detail = '{}'::jsonb, started_at = now(), finished_at = null
-          where public.job_runs.status = 'failed'
-             or (public.job_runs.status = 'running' and public.job_runs.started_at < now() - interval '30 minutes')
-        returning id into v_run;
+          set status = 'running', attempts = public.job_runs.attempts + 1, started_at = now(), finished_at = null,
+              detail = jsonb_build_object('delivered', coalesce(public.job_runs.detail -> 'delivered', '[]'::jsonb))
+          where public.report_run_retryable(
+            public.job_runs.status, public.job_runs.started_at, public.job_runs.finished_at, public.job_runs.attempts)
+        returning id, attempts into v_run, v_attempt;
         if v_run is null then
-          continue; -- running (recently), succeeded or skipped for this period
+          continue; -- running (recently), succeeded, skipped, backing off or out of attempts for this period
         end if;
       end if;
 
       if v_url is null or v_key is null then
         update public.job_runs set status = 'failed', finished_at = now(),
-          detail = '{"reason":"vault_secrets_missing"}' where id = v_run;
+          detail = detail || case when v_vault_sqlstate is null
+            then '{"reason":"vault_secrets_missing"}'::jsonb
+            else jsonb_build_object('reason', 'vault_read_failed', 'sqlstate', v_vault_sqlstate) end
+        where id = v_run;
         continue;
       end if;
 
-      perform net.http_post(
-        url := v_url,
-        headers := jsonb_build_object('Content-Type', 'application/json', 'Authorization', 'Bearer ' || v_key),
-        body := jsonb_build_object(
-          'job_run_id', v_run, 'cadence', p_cadence, 'facility_id', f.id,
-          'period_start', v_start, 'period_end', v_end),
-        timeout_milliseconds := 5000
-      );
-      v_started := v_started + 1;
+      -- The dispatch has its own block. If it raises, only the HTTP call is undone: the job_runs row written above stays,
+      -- and is marked failed here. (In the facility-wide block below, a raise would roll the row back with it.)
+      begin
+        perform public.report_job_post(
+          v_url, v_key,
+          jsonb_build_object(
+            'job_run_id', v_run, 'cadence', p_cadence, 'facility_id', f.id,
+            'period_start', v_start, 'period_end', v_end, 'attempt', v_attempt));
+        v_started := v_started + 1;
+      exception when others then
+        -- Only the SQLSTATE: a message can quote a URL or a key.
+        update public.job_runs set status = 'failed', finished_at = now(),
+          detail = detail || jsonb_build_object('reason', 'dispatch_failed', 'sqlstate', sqlstate)
+        where id = v_run;
+      end;
     exception when others then
-      -- Only the SQLSTATE: a message can quote a URL or a key.
+      -- Anything else for this facility (period maths, a bad timezone). Only the SQLSTATE.
       if v_run is not null then
         update public.job_runs set status = 'failed', finished_at = now(),
-          detail = jsonb_build_object('reason', 'dispatch_failed', 'sqlstate', sqlstate) where id = v_run;
+          detail = detail || jsonb_build_object('reason', 'run_failed', 'sqlstate', sqlstate) where id = v_run;
       end if;
     end;
   end loop;
@@ -200,6 +274,6 @@ begin
     perform cron.schedule('report_retry', '15 * * * *',
       $c$ select public.run_report_job('daily', true), public.run_report_job('weekly', true), public.run_report_job('monthly', true) $c$);
   else
-    raise notice '0015: pg_cron is not available here; the report jobs were NOT scheduled';
+    raise notice '0016: pg_cron is not available here; the report jobs were NOT scheduled';
   end if;
 end $$;

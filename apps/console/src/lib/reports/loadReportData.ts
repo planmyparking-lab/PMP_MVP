@@ -5,7 +5,7 @@ import type { ReportData, ReportTable } from "./model";
 import type { ReportParams } from "./params";
 
 /**
- * CON-08: builds a ReportData from `public.report_data()` (migration 0014, OQ-72).
+ * CON-08: builds a ReportData from `public.report_data()` (migration 0015, OQ-72).
  *
  * The function checks the shared secret itself and returns only one facility's figures from the KPI views, so
  * this code needs no user session and no service-role key. It maps those figures and decides nothing about

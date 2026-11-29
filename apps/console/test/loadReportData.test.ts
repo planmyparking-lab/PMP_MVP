@@ -27,7 +27,7 @@ const ok =
   (data: unknown): ReportRpc =>
   async () => ({ data, error: null });
 
-describe("loadReportData (CON-08, migration 0014)", () => {
+describe("loadReportData (CON-08, migration 0015)", () => {
   it("calls report_data with the secret, facility and the period's own dates", async () => {
     const rpc = vi.fn<ReportRpc>(ok(rows));
     await loadReportData(params("weekly", "2026-10-28"), { rpc, secret: SECRET, now: NOW });

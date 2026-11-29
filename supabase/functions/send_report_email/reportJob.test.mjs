@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildEmail, parsePayload, runReportJob, SIGNED_URL_SECONDS } from "./reportJob.mjs";
+import {
+  buildEmail,
+  parsePayload,
+  recipientTag,
+  runReportJob,
+  SIGNED_URL_SECONDS,
+} from "./reportJob.mjs";
 
 const RUN = "0190a000-0000-7000-8000-0000000000a1";
 const FAC = "0190a000-0000-7000-8000-000000000001";
@@ -10,6 +16,7 @@ const payload = {
   facility_id: FAC,
   period_start: "2026-10-25",
   period_end: "2026-10-25",
+  attempt: 1,
 };
 const run = {
   id: RUN,
@@ -17,6 +24,7 @@ const run = {
   facility_id: FAC,
   period_start: "2026-10-25",
   status: "running",
+  detail: {},
 };
 
 function setup({
@@ -94,7 +102,20 @@ test("happy path: two files stored, 7-day links, one email per recipient, row su
   );
   assert.ok(calls.signed.every((s) => s.seconds === 604800 && s.seconds === SIGNED_URL_SECONDS));
   assert.equal(resendCalls(calls).length, 2);
-  assert.deepEqual(calls.finished[0].detail, { files: 2, recipients: 2, sent: 2, failed: 0 });
+  const done = calls.finished[0].detail;
+  assert.deepEqual(
+    { ...done, delivered: undefined },
+    {
+      files: 2,
+      recipients: 2,
+      sent: 2,
+      already_sent: 0,
+      failed: 0,
+      attempt: 1,
+      delivered: undefined,
+    },
+  );
+  assert.equal(done.delivered.length, 2);
   const routeCall = calls.fetch[0];
   assert.equal(
     routeCall.url,
@@ -112,7 +133,7 @@ test("each recipient gets their own email and an idempotency key (they never see
   }));
   assert.deepEqual(first.body.to, ["a@example.test"]);
   assert.deepEqual(second.body.to, ["b@example.test"]);
-  assert.equal(first.key, `${RUN}:a@example.test`);
+  assert.equal(first.key, `${RUN}:1:a@example.test`);
   assert.notEqual(first.key, second.key);
 });
 
@@ -134,7 +155,11 @@ test("a route failure is retried 3 times with backoff, then the row fails with t
   assert.equal(result.status, "failed");
   assert.equal(calls.fetch.length, 3);
   assert.deepEqual(calls.sleeps, [1000, 2000]);
-  assert.deepEqual(calls.finished[0].detail, { reason: "route_failed", http_status: 500 });
+  assert.deepEqual(calls.finished[0].detail, {
+    reason: "route_failed",
+    delivered: [],
+    http_status: 500,
+  });
   assert.equal(calls.uploads.length, 0);
   assert.equal(resendCalls(calls).length, 0);
 });
@@ -154,13 +179,22 @@ test("a failed email marks the run failed, still counts the rest, and never reco
   const { deps, calls } = setup({ resend: [200, 500] });
   const result = await runReportJob(payload, deps);
   assert.equal(result.status, "failed");
-  assert.deepEqual(calls.finished[0].detail, {
-    files: 2,
-    recipients: 2,
-    sent: 1,
-    failed: 1,
-    reason: "email_failed",
-  });
+  const detail = calls.finished[0].detail;
+  assert.deepEqual(
+    { ...detail, delivered: undefined },
+    {
+      files: 2,
+      recipients: 2,
+      sent: 1,
+      already_sent: 0,
+      failed: 1,
+      attempt: 1,
+      reason: "email_failed",
+      delivered: undefined,
+    },
+  );
+  // Only the first recipient is recorded as delivered, as a tag and not an address.
+  assert.deepEqual(detail.delivered, [await recipientTag(RUN, "a@example.test")]);
   assert.ok(!JSON.stringify(calls.finished).includes("@"));
 });
 
@@ -209,6 +243,74 @@ test("a storage failure fails the run at the storage stage and sends nothing", a
   };
   const result = await runReportJob(payload, deps);
   assert.equal(result.status, "failed");
-  assert.deepEqual(calls.finished[0].detail, { reason: "storage_failed" });
+  assert.deepEqual(calls.finished[0].detail, { reason: "storage_failed", delivered: [] });
   assert.equal(resendCalls(calls).length, 0);
+});
+
+test("parsePayload takes the attempt, defaults it to 1, and refuses a nonsense one", () => {
+  const withoutAttempt = { ...payload };
+  delete withoutAttempt.attempt;
+  assert.equal(parsePayload(withoutAttempt).attempt, 1);
+  assert.equal(parsePayload({ ...payload, attempt: 3 }).attempt, 3);
+  for (const bad of [0, -1, 1.5, "2", null]) {
+    assert.equal(parsePayload({ ...payload, attempt: bad }), null);
+  }
+});
+
+test("a retry skips recipients already emailed and sends only to the rest, with a fresh key", async () => {
+  const done = await recipientTag(RUN, "a@example.test");
+  const { deps, calls } = setup({
+    runRow: { ...run, detail: { delivered: [done] } },
+  });
+  const result = await runReportJob({ ...payload, attempt: 2 }, deps);
+  assert.equal(result.status, "succeeded");
+  const sent = resendCalls(calls);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(JSON.parse(sent[0].init.body).to, ["b@example.test"]);
+  // The signed links differ on a retry, so the key must too (Resend refuses a reused key with a different body).
+  assert.equal(sent[0].init.headers["Idempotency-Key"], `${RUN}:2:b@example.test`);
+  const detail = calls.finished[0].detail;
+  assert.equal(detail.sent, 1);
+  assert.equal(detail.already_sent, 1);
+  assert.equal(detail.delivered.length, 2);
+});
+
+test("a retry where everyone was already emailed sends nothing and does not call the route", async () => {
+  const delivered = [
+    await recipientTag(RUN, "a@example.test"),
+    await recipientTag(RUN, "b@example.test"),
+  ];
+  const { deps, calls } = setup({ runRow: { ...run, detail: { delivered } } });
+  const result = await runReportJob({ ...payload, attempt: 3 }, deps);
+  assert.equal(result.status, "succeeded");
+  assert.equal(calls.fetch.length, 0);
+  assert.equal(calls.uploads.length, 0);
+});
+
+test("a failure keeps the already-delivered tags so the next attempt still skips them", async () => {
+  const done = await recipientTag(RUN, "a@example.test");
+  const { deps, calls } = setup({
+    route: [500],
+    runRow: { ...run, detail: { delivered: [done] } },
+  });
+  await runReportJob({ ...payload, attempt: 2 }, deps);
+  assert.deepEqual(calls.finished[0].detail.delivered, [done]);
+});
+
+test("if recording the result fails, the run does not throw and says so in the log", async () => {
+  const { deps, calls } = setup();
+  deps.db.finish = async () => {
+    throw new Error("job_runs write failed");
+  };
+  const result = await runReportJob(payload, deps);
+  assert.equal(result.status, "finish_failed");
+  assert.ok(calls.logs.some((l) => l.event === "report.finish_failed"));
+  assert.ok(!calls.logs.some((l) => l.event === "report.job"));
+});
+
+test("the delivered tags are not written to the log", async () => {
+  const { deps, calls } = setup();
+  await runReportJob(payload, deps);
+  const line = calls.logs.find((l) => l.event === "report.job");
+  assert.equal(line.delivered, undefined);
 });

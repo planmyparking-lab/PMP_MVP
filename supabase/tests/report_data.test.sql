@@ -1,10 +1,10 @@
--- pgTAP tests for migration 0014_report_data.sql (CON-08 / CLD-06, OQ-72). Run with `pnpm test:db`.
+-- pgTAP tests for migration 0015_report_data.sql (CON-08 / CLD-06, OQ-72). Run with `pnpm test:db`.
 -- Fixtures are inserted as the superuser; callers are simulated with SET LOCAL ROLE. The transaction is rolled back.
 -- NOT covered here: non-zero revenue and hourly rows. They need a full event fixture; the figures themselves come
 -- unchanged from the 0009 views, which kpi_views, kpi_golden_day and kpi_oracle already test. This file tests the
 -- door: who may call, what a wrong call does, and the empty and unknown cases.
 begin;
-select plan(14);
+select plan(15);
 
 insert into public.organizations (id, name) values ('00000000-0000-0000-0000-00000000000f', 'Org');
 insert into public.facilities (id, org_id, name, timezone, slot_count) values
@@ -20,6 +20,8 @@ select is(has_table_privilege('authenticated', 'public.report_route_secret', 'SE
   'authenticated holds no privilege on report_route_secret');
 select is(has_function_privilege('anon', 'public.report_data(text, uuid, date, date)', 'EXECUTE'), true,
   'anon may call report_data (the function checks the secret itself)');
+select is(has_function_privilege('authenticated', 'public.report_data(text, uuid, date, date)', 'EXECUTE'), false,
+  'authenticated cannot call report_data: the report route calls it with the anon key and no session');
 select is((select prosecdef from pg_proc where oid = 'public.report_data(text, uuid, date, date)'::regprocedure), true,
   'report_data is SECURITY DEFINER');
 

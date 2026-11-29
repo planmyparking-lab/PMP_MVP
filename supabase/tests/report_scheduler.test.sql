@@ -1,9 +1,10 @@
--- pgTAP tests for migration 0015_report_scheduler.sql (CLD-06, OQ-73). Run with `pnpm test:db`.
--- The HTTP call itself (pg_net -> Edge Function) is not exercised: with no Vault secrets set, run_report_job takes its
--- recorded-failure path, which is what these tests check. The Edge Function logic is tested in
+-- pgTAP tests for migration 0016_report_scheduler.sql (CLD-06, OQ-73). Run with `pnpm test:db`.
+-- The first part runs with no Vault secrets, so run_report_job takes its recorded-failure path. The second part supplies
+-- Vault secrets and replaces report_job_post (the one function that calls pg_net) with stand-ins, to test dispatch failure,
+-- attempts, back-off and the delivered list without a network. The real HTTP call is not exercised. The Edge Function logic is tested in
 -- supabase/functions/send_report_email/reportJob.test.mjs. The transaction is rolled back.
 begin;
-select plan(30);
+select plan(44);
 
 insert into public.organizations (id, name) values ('00000000-0000-0000-0000-00000000000f', 'Org');
 insert into public.facilities (id, org_id, name, timezone, slot_count) values
@@ -27,6 +28,11 @@ select is(has_table_privilege('authenticated', 'public.report_recipients', 'SELE
 select is(has_function_privilege('anon', 'public.run_report_job(text, boolean)', 'EXECUTE'), false, 'anon cannot run the job');
 select is(has_function_privilege('authenticated', 'public.run_report_job(text, boolean)', 'EXECUTE'), false,
   'authenticated cannot run the job');
+
+select is(has_function_privilege('anon', 'public.report_job_post(text, text, jsonb)', 'EXECUTE'), false,
+  'anon cannot call the dispatch function');
+select is(has_function_privilege('authenticated', 'public.report_run_retryable(text, timestamptz, timestamptz, integer)', 'EXECUTE'),
+  false, 'authenticated cannot call the retry rule');
 
 -- constraints
 select throws_ok($$ insert into public.report_recipients (facility_id, email, cadence)
@@ -97,6 +103,65 @@ update public.job_runs set status = 'succeeded' where job = 'daily_report' and f
 select public.run_report_job('daily', true);
 select is((select status from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
   'succeeded', 'the retry pass leaves a succeeded run alone');
+
+-- ---- Part 2: valid Vault secrets and a stand-in for the HTTP call -------------------------------------------------------
+-- Vault exists on a Supabase stack and not on CI's clean Postgres; supply the two secrets either way (rolled back).
+do $v$
+begin
+  if to_regclass('vault.decrypted_secrets') is null then
+    create schema vault;
+    create table vault.decrypted_secrets (name text, decrypted_secret text);
+    insert into vault.decrypted_secrets values ('report_job_url', 'http://example.test/fn'), ('report_job_key', 'test-key');
+  else
+    delete from vault.secrets where name in ('report_job_url', 'report_job_key');
+    perform vault.create_secret('http://example.test/fn', 'report_job_url');
+    perform vault.create_secret('test-key', 'report_job_key');
+  end if;
+end $v$;
+
+-- Dispatch raises: the job_runs row must survive and be marked failed. A brand-new row is the case that matters, because
+-- in a single exception block the insert would be rolled back together with the failed call.
+create or replace function public.report_job_post(p_url text, p_key text, p_body jsonb) returns void
+language plpgsql as $f$ begin raise exception 'simulated pg_net failure'; end $f$;
+delete from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1';
+select is(public.run_report_job('daily'), 0, 'a failed dispatch is not counted as started');
+select is((select status from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  'failed', 'a new run whose dispatch raised still has its row, marked failed (not rolled back)');
+select is((select detail ->> 'reason' from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  'dispatch_failed', 'with the reason dispatch_failed');
+select is((select attempts from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  1, 'and the first attempt is counted');
+
+-- Dispatch works: a failed run is held back by the back-off, then retried and counted again.
+create or replace function public.report_job_post(p_url text, p_key text, p_body jsonb) returns void
+language plpgsql as $f$ begin null; end $f$;
+select is(public.run_report_job('daily'), 0, 'a run that just failed is not retried at once (back-off)');
+update public.job_runs set finished_at = now() - interval '11 minutes'
+  where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1';
+select is(public.run_report_job('daily'), 1, 'after the back-off it is dispatched again');
+select is((select status || ':' || attempts from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  'running:2', 'it is running, on attempt 2');
+
+-- The list of recipients already emailed survives a restart.
+update public.job_runs set status = 'failed', finished_at = now() - interval '1 hour', detail = '{"delivered":["abc123"]}'
+  where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1';
+select public.run_report_job('daily', true);
+select is((select detail -> 'delivered' from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  '["abc123"]'::jsonb, 'the delivered list is kept when the retry pass restarts a run');
+
+-- Attempts are limited: after 5, a stale run is closed as failed (visible) and is never started again.
+update public.job_runs set status = 'running', attempts = 5, started_at = now() - interval '31 minutes'
+  where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1';
+select public.run_report_job('daily', true);
+select is((select status || ':' || (detail ->> 'reason') from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  'failed:attempts_exhausted', 'a stale run on its last attempt is closed as failed, so the problem is visible');
+update public.job_runs set finished_at = now() - interval '2 days'
+  where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1';
+select is(public.run_report_job('daily', true), 0, 'and an exhausted run is not retried, however long ago it failed');
+select is(public.report_run_retryable('failed', now() - interval '1 day', now() - interval '1 day', 4), true,
+  'the rule allows a retry on attempt 5');
+select is(public.report_run_retryable('failed', now() - interval '1 day', now() - interval '1 day', 5), false,
+  'and not after 5 attempts');
 
 -- Storage and pg_cron may not exist (CI uses a clean Postgres). Relation names are resolved when a statement is parsed, even
 -- in an untaken CASE branch, so these lookups live in plpgsql, which resolves names only when the statement runs.

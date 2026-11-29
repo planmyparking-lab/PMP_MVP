@@ -101,7 +101,7 @@ Deno.serve(async (req) => {
       async getRun(id: string) {
         const { data, error } = await supabase
           .from("job_runs")
-          .select("id, job, facility_id, period_start, status")
+          .select("id, job, facility_id, period_start, status, detail")
           .eq("id", id)
           .maybeSingle();
         if (error) throw new Error("job_runs read failed");
