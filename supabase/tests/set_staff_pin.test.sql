@@ -1,4 +1,4 @@
--- pgTAP tests for migration 0014_set_staff_pin.sql (OQ-74, IC-06, CON-02). Run with `pnpm test:db`.
+-- pgTAP tests for migration 0015_set_staff_pin.sql (OQ-74, IC-06, CON-02). Run with `pnpm test:db`.
 -- PBKDF2-HMAC-SHA256 test vectors below were computed independently with Node's crypto.pbkdf2Sync (sha256), not
 -- copied from memory, to avoid asserting against a misremembered hex string.
 begin;

@@ -83,7 +83,7 @@ async function main() {
       "removing default privileges from pgTAP's own relations in public",
     );
     // Supabase itself keeps pgcrypto in a dedicated `extensions` schema (confirmed against a real project:
-    // `select extname, extnamespace::regnamespace from pg_extension`), and migrations such as 0014_set_staff_pin.sql
+    // `select extname, extnamespace::regnamespace from pg_extension`), and migrations such as 0015_set_staff_pin.sql
     // call it as extensions.hmac(...)/extensions.gen_random_bytes(...) to match that convention. A plain Postgres
     // has neither the schema nor the extension, so mirror Supabase's layout here rather than loosening migrations
     // to tolerate a schema CI alone doesn't have.
