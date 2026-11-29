@@ -30,7 +30,13 @@ Deno.serve(async (req) => {
 
   // Only the database's own scheduler call (carrying the Vault key) may start a run.
   const bearer = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!bearer || !sameSecret(bearer, need("REPORT_JOB_KEY"))) {
+  const expected = Deno.env.get("REPORT_JOB_KEY");
+  if (!expected) {
+    // No run is identified yet; the run stays 'running' until the stale-run retry re-dispatches it.
+    console.log(JSON.stringify({ event: "report_job_config_error", message: "missing function secret REPORT_JOB_KEY" }));
+    return new Response("misconfigured", { status: 500 });
+  }
+  if (!bearer || !sameSecret(bearer, expected)) {
     return new Response("unauthorized", { status: 401 });
   }
 
@@ -42,16 +48,38 @@ Deno.serve(async (req) => {
   }
   if (!parsePayload(body)) return new Response("bad request", { status: 400 });
 
-  const supabase = createClient(need("SUPABASE_URL"), need("SUPABASE_SERVICE_ROLE_KEY"), {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const deps = {
-    config: {
+  // A missing secret must not leave the run 'running': record it failed (the hourly retry picks it up) and answer 500.
+  let supabase: ReturnType<typeof createClient>;
+  let config: { consoleUrl: string; routeSecret: string; resendKey: string; mailFrom: string };
+  try {
+    supabase = createClient(need("SUPABASE_URL"), need("SUPABASE_SERVICE_ROLE_KEY"), {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    config = {
       consoleUrl: need("CONSOLE_URL"),
       routeSecret: need("REPORT_ROUTE_SECRET"),
       resendKey: need("RESEND_API_KEY"),
       mailFrom: need("REPORT_MAIL_FROM"),
-    },
+    };
+  } catch (e) {
+    console.log(JSON.stringify({ event: "report_job_config_error", message: e instanceof Error ? e.message : "error" }));
+    try {
+      const runId = (body as { job_run_id: string }).job_run_id;
+      const url = Deno.env.get("SUPABASE_URL");
+      const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+      if (url && key) {
+        await createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
+          .from("job_runs")
+          .update({ status: "failed", detail: { reason: "function_secret_missing" }, finished_at: new Date().toISOString() })
+          .eq("id", runId);
+      }
+    } catch {
+      // Nothing more can be done; the run goes stale and the retry job re-dispatches it.
+    }
+    return new Response("misconfigured", { status: 500 });
+  }
+  const deps = {
+    config,
     fetch: (url: string, init?: RequestInit) => fetch(url, init),
     sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
     log: (line: Record<string, unknown>) => console.log(JSON.stringify(line)),

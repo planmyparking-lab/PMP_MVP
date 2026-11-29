@@ -1,4 +1,4 @@
--- pgTAP tests for migration 0013_report_data.sql (CON-08 / CLD-06, OQ-72). Run with `pnpm test:db`.
+-- pgTAP tests for migration 0014_report_data.sql (CON-08 / CLD-06, OQ-72). Run with `pnpm test:db`.
 -- Fixtures are inserted as the superuser; callers are simulated with SET LOCAL ROLE. The transaction is rolled back.
 -- NOT covered here: non-zero revenue and hourly rows. They need a full event fixture; the figures themselves come
 -- unchanged from the 0009 views, which kpi_views, kpi_golden_day and kpi_oracle already test. This file tests the

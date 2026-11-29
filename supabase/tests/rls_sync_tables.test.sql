@@ -1,9 +1,11 @@
 -- pgTAP tests for the 0010_rls.sql policies on the sync-derived and Console-written tables (open_sessions 0005,
 -- sync_conflicts 0006, shift_reviews and conflict_resolutions 0007) and for the facilities column privileges. Run with
 -- `pnpm test:db`. Principals are simulated with request.jwt.claims plus SET ROLE; fixtures are superuser inserts.
--- Not covered (blocked): overstay and stale-device alerts (OQ-46 default threshold, OQ-47, OQ-48), resolve_conflict() (OQ-49).
+-- Not covered (blocked): overstay and stale-device alerts (OQ-46 default threshold, OQ-47, OQ-48).
+-- resolve_conflict() (0013, OQ-49) is covered here only at the RLS/permission boundary; its own behaviour (which
+-- actions close a conflict, per-type rules, already-resolved rejection) is in resolve_conflict.test.sql.
 begin;
-select plan(40);
+select plan(41);
 
 create function public.t_count(stmt text) returns bigint language plpgsql as $$
 declare n bigint;
@@ -131,20 +133,24 @@ select throws_ok($$select public.t_count($x$insert into public.shift_reviews (fa
   '42501', null, 'a manager of another facility cannot review this facility''s shift');
 reset role;
 
--- ---- conflict_resolutions ----
+-- ---- conflict_resolutions: resolve_conflict() (OQ-49, 0013) is the only write path; see resolve_conflict.test.sql
+-- for the function's own behaviour (which actions close a conflict, per-type rules, already-resolved rejection).
+-- This file only checks the RLS/permission boundary around it, same as the rest of the file.
 select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000000f02","role":"authenticated"}', true);
 set local role authenticated;
-select is(public.t_count($$insert into public.conflict_resolutions (conflict_id, action, resolved_by) values ('00000000-0000-0000-0000-0000000000c1', 'KEEP_FIRST', '00000000-0000-0000-0000-000000000f02')$$),
-  1::bigint, 'a manager resolves a conflict of their facility');
-select throws_ok($$select public.t_count($x$insert into public.conflict_resolutions (conflict_id, action, note, resolved_by) values ('00000000-0000-0000-0000-0000000000c1', 'ADD_NOTE', '  ', '00000000-0000-0000-0000-000000000f02')$x$)$$,
+select is((select (public.resolve_conflict('00000000-0000-0000-0000-0000000000c1', 'KEEP_FIRST')).action),
+  'KEEP_FIRST', 'a manager resolves a conflict of their facility, through the function');
+select throws_ok($$select public.resolve_conflict('00000000-0000-0000-0000-0000000000c1', 'ADD_NOTE', '  ')$$,
   '23514', null, 'ADD_NOTE needs a note');
+select throws_ok($$select public.t_count($x$insert into public.conflict_resolutions (conflict_id, action, resolved_by) values ('00000000-0000-0000-0000-0000000000c1', 'ADD_NOTE', '00000000-0000-0000-0000-000000000f02')$x$)$$,
+  '42501', null, 'a direct insert into conflict_resolutions is rejected; the function is the only write path (0013)');
 select throws_ok($$select public.t_count($x$update public.sync_conflicts set status = 'RESOLVED'$x$)$$, '42501', null,
-  'resolving never edits the conflict row directly (status change needs an agreed function, OQ-49)');
+  'resolving never edits the conflict row directly (status change happens only inside resolve_conflict())');
 select throws_ok($$select public.t_count($x$update public.events set source = 'LIVE'$x$)$$, '42501', null, 'resolving never edits events');
 reset role;
 select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000000f03","role":"authenticated"}', true);
 set local role authenticated;
-select throws_ok($$select public.t_count($x$insert into public.conflict_resolutions (conflict_id, action, resolved_by) values ('00000000-0000-0000-0000-0000000000c1', 'MARK_AS_TEST_ENTRY', '00000000-0000-0000-0000-000000000f03')$x$)$$,
+select throws_ok($$select public.resolve_conflict('00000000-0000-0000-0000-0000000000c1', 'MARK_AS_TEST_ENTRY')$$,
   '42501', null, 'a manager of another facility cannot resolve this conflict');
 select is((select count(*) from public.conflict_resolutions), 0::bigint, 'and cannot read its resolutions');
 reset role;

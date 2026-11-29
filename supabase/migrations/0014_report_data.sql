@@ -1,4 +1,4 @@
--- 0013 (CON-08 / CLD-06, OQ-72): report_data(), the one door the report route uses to read a facility's figures.
+-- 0014 (CON-08 / CLD-06, OQ-72): report_data(), the one door the report route uses to read a facility's figures.
 --
 -- WHY. The report route (apps/console/app/api/reports/[type]/route.ts) is called by the scheduler with a shared secret
 -- (IC-08), so it has no user session and RLS (0010) gives it no rows. The Console never holds the service-role key.

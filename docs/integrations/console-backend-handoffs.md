@@ -67,8 +67,10 @@ public.resolve_conflict(
 
 The function must derive `resolved_by` from `auth.uid()`, lock the conflict, check facility membership, validate the
 action against the conflict type, insert the audit row and update `sync_conflicts` in one transaction. It must reject
-an already-resolved conflict and must never update or delete `events`. Whether `ADD_NOTE` changes the conflict to
-`RESOLVED` is deliberately blocked on OQ-49.
+an already-resolved conflict and must never update or delete `events`. Implemented in
+`supabase/migrations/0013_resolve_conflict.sql` (OQ-49, resolved 29 Nov 2026): `ADD_NOTE` never changes the conflict
+to `RESOLVED`; every other action does, exactly once, rejecting a second closing action on an already-resolved
+conflict.
 
 Requested policy: owners and managers may call the function only for an allowed facility and may select its
 resolution rows. Guards, devices and anonymous users receive no access. Direct table inserts are unnecessary if the
@@ -210,7 +212,7 @@ The report route (`apps/console/app/api/reports/[type]/route.ts`) is called by t
 2. the scheduler (database side) reading the views itself and passing the figures to the route; or
 3. an explicit, documented exception allowing the service-role key in the report route only.
 
-**Decided 28 Nov 2026 (OQ-72): option 1.** Migration `0013_report_data.sql` adds `report_data(p_secret, p_facility_id, p_from, p_to)`. Because the route reaches the database with the public anon key, the function checks the shared secret itself (against a stored SHA-256), not only the route. It is not yet applied or verified against a database; see OQ-72. Owners: Anamika with Akanksha and Afzal.
+**Decided 28 Nov 2026 (OQ-72): option 1.** Migration `0014_report_data.sql` adds `report_data(p_secret, p_facility_id, p_from, p_to)`. Because the route reaches the database with the public anon key, the function checks the shared secret itself (against a stored SHA-256), not only the route. It is not yet applied or verified against a database; see OQ-72. Owners: Anamika with Akanksha and Afzal.
 
 ## 7. No ingest change requested
 

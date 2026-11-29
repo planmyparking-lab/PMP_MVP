@@ -1,4 +1,4 @@
--- 0014 (CLD-06, OQ-73): the database side of scheduled report email.
+-- 0015 (CLD-06, OQ-73): the database side of scheduled report email.
 --
 -- FLOW. pg_cron -> run_report_job(cadence) -> one HTTP POST per facility to the Edge Function `send_report_email`
 -- (supabase/functions/send_report_email) -> that function asks the Console report route (IC-08, CON-08) for the PDF and the
@@ -14,8 +14,8 @@
 --                      no policy: written by run_report_job and the Edge Function (service role), read by nobody else.
 --   reports bucket     private, created only when the storage schema exists (a plain Postgres, such as CI's, has none).
 --   run_report_job()   the cron entry point. Not callable by anon or authenticated.
---   three cron jobs    daily 06:30 IST, weekly Monday 07:00 IST, monthly 1st 07:00 IST (pg_cron runs in UTC), only when
---                      pg_cron is available.
+--   four cron jobs     daily 06:30 IST, weekly Monday 07:00 IST, monthly 1st 07:00 IST (pg_cron runs in UTC), plus an
+--                      hourly retry (report_retry), only when pg_cron is available.
 --
 -- CONFIGURATION IT NEEDS (credentials, so never in this file). Two Vault secrets, set once per environment:
 --   report_job_url   the Edge Function URL (https://<project>.supabase.co/functions/v1/send_report_email)
@@ -25,6 +25,12 @@
 --
 -- PERIODS. Computed in each facility's own timezone, for the period that has just ended: daily = yesterday, weekly = the
 -- previous Monday to Sunday, monthly = the previous calendar month. period_start is the idempotency date.
+--
+-- RECOVERY. net.http_post is fire-and-forget, so a failure after dispatch (Edge Function down, 401/5xx, a missing function
+-- secret, a killed isolate) may never reach finish(). A run still 'running' after 30 minutes is therefore treated as stale
+-- and is re-dispatched exactly like a 'failed' one. The hourly report_retry job calls run_report_job(cadence, true), which
+-- touches ONLY existing failed or stale rows of the current period (it never starts a new run, so reports still go out at the
+-- scheduled time), because tomorrow's daily cron computes a different period_start and would never retry today's failure.
 --
 -- NOT BUILT HERE (see OQ-73): the Resend bounce/complaint webhook and the CLD-10 alert on a failed run. job_runs is where
 -- both would read and write; a failed row is the signal until CLD-10 exists.
@@ -70,7 +76,7 @@ begin
 end $$;
 
 -- Starts one cadence's run for every facility. Returns how many facilities were started.
-create function public.run_report_job(p_cadence text) returns integer
+create function public.run_report_job(p_cadence text, p_retry_only boolean default false) returns integer
 language plpgsql
 security definer
 set search_path = pg_catalog, public, pg_temp
@@ -116,10 +122,22 @@ begin
         v_end := (date_trunc('month', v_local_today) - interval '1 day')::date;
       end if;
 
+      if p_retry_only then
+        -- Retry pass: revive only a failed or stale run that already exists; start nothing new.
+        update public.job_runs
+          set status = 'running', detail = '{}'::jsonb, started_at = now(), finished_at = null
+          where job = v_job and facility_id = f.id and period_start = v_start
+            and (status = 'failed' or (status = 'running' and started_at < now() - interval '30 minutes'))
+        returning id into v_run;
+        if v_run is null then
+          continue;
+        end if;
+      end if;
+
       select count(*) into v_recipients
       from public.report_recipients where facility_id = f.id and cadence = p_cadence;
 
-      if v_recipients = 0 then
+      if v_recipients = 0 and v_run is null then
         insert into public.job_runs (job, facility_id, period_start, period_end, status, detail, finished_at)
         values (v_job, f.id, v_start, v_end, 'skipped', '{"reason":"no_recipients"}', now())
         on conflict (job, facility_id, period_start) do nothing;
@@ -127,15 +145,18 @@ begin
       end if;
 
       -- The idempotency key: a second invocation for the same period finds the row and does nothing,
-      -- unless the earlier attempt failed, in which case it is retried (and only then).
-      insert into public.job_runs (job, facility_id, period_start, period_end, status)
-      values (v_job, f.id, v_start, v_end, 'running')
-      on conflict (job, facility_id, period_start) do update
-        set status = 'running', detail = '{}'::jsonb, started_at = now(), finished_at = null
-        where public.job_runs.status = 'failed'
-      returning id into v_run;
+      -- unless the earlier attempt failed or went stale (running for over 30 minutes), in which case it is retried.
       if v_run is null then
-        continue; -- already running, succeeded or skipped for this period
+        insert into public.job_runs (job, facility_id, period_start, period_end, status)
+        values (v_job, f.id, v_start, v_end, 'running')
+        on conflict (job, facility_id, period_start) do update
+          set status = 'running', detail = '{}'::jsonb, started_at = now(), finished_at = null
+          where public.job_runs.status = 'failed'
+             or (public.job_runs.status = 'running' and public.job_runs.started_at < now() - interval '30 minutes')
+        returning id into v_run;
+        if v_run is null then
+          continue; -- running (recently), succeeded or skipped for this period
+        end if;
       end if;
 
       if v_url is null or v_key is null then
@@ -165,7 +186,7 @@ begin
   return v_started;
 end;
 $$;
-revoke all on function public.run_report_job(text) from public, anon, authenticated;
+revoke all on function public.run_report_job(text, boolean) from public, anon, authenticated;
 
 -- Schedules (UTC = IST - 5:30). Skipped, with a notice, where pg_cron does not exist.
 do $$
@@ -175,7 +196,10 @@ begin
     perform cron.schedule('daily_report', '0 1 * * *', $c$ select public.run_report_job('daily') $c$);
     perform cron.schedule('weekly_report', '30 1 * * 1', $c$ select public.run_report_job('weekly') $c$);
     perform cron.schedule('monthly_report', '30 1 1 * *', $c$ select public.run_report_job('monthly') $c$);
+    -- Hourly, at :15. Revives only failed or stale runs of the current period (see RECOVERY above).
+    perform cron.schedule('report_retry', '15 * * * *',
+      $c$ select public.run_report_job('daily', true), public.run_report_job('weekly', true), public.run_report_job('monthly', true) $c$);
   else
-    raise notice '0014: pg_cron is not available here; the report jobs were NOT scheduled';
+    raise notice '0015: pg_cron is not available here; the report jobs were NOT scheduled';
   end if;
 end $$;
