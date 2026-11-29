@@ -19,8 +19,7 @@ import type { HealthSnapshot } from "../src/data/ic02";
 
 /**
  * Pure-rule tests for GATE-09 lockout (T-GATE-09-U3/U5 style) and GATE-12 banners
- * (SYNC-06 threshold table). verifyPin itself is pending the IC-06 hash agreement with
- * Akanksha — see the module docs.
+ * (SYNC-06 threshold table). PIN verification itself is tested in pinauth.test.ts.
  */
 
 const BASE = 1000; // monotonic-ish elapsed baseline for the fake clock
