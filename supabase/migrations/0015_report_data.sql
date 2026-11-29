@@ -87,5 +87,5 @@ begin
 end;
 $$;
 
-revoke all on function public.report_data(text, uuid, date, date) from public;
+revoke all on function public.report_data(text, uuid, date, date) from public, anon, authenticated;
 grant execute on function public.report_data(text, uuid, date, date) to anon;
