@@ -3,7 +3,7 @@
 -- for any application role: it is written only by the 0006 detector trigger, or here, directly, as superuser).
 -- Principals are simulated with request.jwt.claims plus SET ROLE, same pattern as rls_policies.test.sql.
 begin;
-select plan(21);
+select plan(22);
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-00000000f001', 'owner@test.invalid'),
@@ -89,6 +89,8 @@ select throws_ok($$select public.resolve_conflict('018f0000-0000-7000-9000-00000
 -- unknown action, unknown conflict id -------------------------------------------------------------------------
 select throws_ok($$select public.resolve_conflict('018f0000-0000-7000-9000-000000000003', 'DELETE_IT')$$,
   '22023', null, 'an unrecognised action is rejected');
+select throws_ok($$select public.resolve_conflict('018f0000-0000-7000-9000-000000000003', null)$$,
+  '22023', null, 'a null action is rejected cleanly, not silently skipped by SQL''s three-valued NULL logic');
 select throws_ok($$select public.resolve_conflict(gen_random_uuid(), 'ADD_NOTE', 'x')$$,
   'P0002', null, 'a conflict id that does not exist is rejected');
 reset role;
