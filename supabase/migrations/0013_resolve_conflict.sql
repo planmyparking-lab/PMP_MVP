@@ -39,7 +39,7 @@ begin
     if auth.uid() is null then
         raise exception 'not authenticated' using errcode = '28000';
     end if;
-    if p_action not in ('KEEP_FIRST', 'KEEP_SECOND', 'MARK_AS_TEST_ENTRY', 'ADD_NOTE', 'ACKNOWLEDGE') then
+    if p_action is null or p_action not in ('KEEP_FIRST', 'KEEP_SECOND', 'MARK_AS_TEST_ENTRY', 'ADD_NOTE', 'ACKNOWLEDGE') then
         raise exception 'unknown action %', p_action using errcode = '22023';
     end if;
 
