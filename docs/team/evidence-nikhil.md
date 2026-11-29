@@ -14,6 +14,13 @@ for Nikhil's workstream documents is a flat file under `docs/team/` (see `featur
 `cld-02-events-review.md`, the member sheets). This file follows that convention instead of
 inventing a new directory.
 
+**OQ-59 status note (Afzal, 29 Nov 2026).** Every "PROPOSED (not approved)" / "Open" status for
+OQ-59 below is a point-in-time record of what was true on the date each round was written; this
+log is not rewritten after the fact. `expo-sqlite` was approved on 29 Nov 2026 — see OQ-59 in
+`open-questions-and-assumptions.md` for the current, authoritative status and its remaining
+conditions (the app-shell wiring and the real device/emulator evidence this log's checklists
+describe are still outstanding).
+
 **Honesty labels**, matching `cld-02-events-review.md`: **VERIFIED** (a command was actually run
 and its output read), **NOT RUN** (not executed — hardware, physical device, or another
 owner's dependency), **BLOCKED** (cannot be done at all without someone else's missing work).
