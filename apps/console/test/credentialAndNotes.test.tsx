@@ -2,12 +2,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 // The views import server actions, which pull in server-only code; they are not called when rendering.
-vi.mock("../app/conflicts/actions", () => ({ addConflictNote: vi.fn() }));
+vi.mock("../app/conflicts/actions", () => ({
+  addConflictNote: vi.fn(),
+  resolveConflict: vi.fn(),
+}));
 vi.mock("../app/devices/actions", () => ({ deactivateGuard: vi.fn(), revokeDevice: vi.fn() }));
 
 import { ConflictsView, notesUnavailableReason } from "../src/components/ConflictsView";
 import { LiveDevices } from "../src/components/LiveDevices";
-import { checkConflictNote, groupConflictNotes, noteInsertError } from "../src/lib/conflictNotes";
+import {
+  checkConflictDecision,
+  groupConflictNotes,
+  resolveConflictError,
+} from "../src/lib/conflictNotes";
 import {
   facilityQueue,
   guardQueueWarning,
@@ -17,6 +24,7 @@ import {
   GuardTarget,
   nothingChanged,
 } from "../src/lib/credentialActions";
+import { decisionBlocker } from "../src/lib/conflicts";
 import type { SyncConflictRow } from "../src/lib/conflicts";
 import type { FacilityLive } from "../src/lib/data/types";
 
@@ -24,30 +32,62 @@ const CONFLICT = "0190f0f0-0000-7000-8000-0000000000c1";
 
 describe("CON-07 conflict notes", () => {
   it("accepts a trimmed note and rejects a blank or oversized one", () => {
-    expect(checkConflictNote({ conflict_id: CONFLICT, note: "  Checked the gate  " })).toEqual({
+    expect(
+      checkConflictDecision({
+        conflict_id: CONFLICT,
+        action: "ADD_NOTE",
+        note: "  Checked the gate  ",
+      }),
+    ).toEqual({
       ok: true,
-      input: { conflict_id: CONFLICT, note: "Checked the gate" },
+      input: { conflict_id: CONFLICT, action: "ADD_NOTE", note: "Checked the gate" },
     });
-    expect(checkConflictNote({ conflict_id: CONFLICT, note: "   " })).toEqual({
+    expect(
+      checkConflictDecision({ conflict_id: CONFLICT, action: "ADD_NOTE", note: "   " }),
+    ).toEqual({ ok: false, error: "Write a note first." });
+    expect(
+      checkConflictDecision({ conflict_id: CONFLICT, action: "ADD_NOTE", note: "x".repeat(501) }),
+    ).toMatchObject({ ok: false });
+    expect(
+      checkConflictDecision({ conflict_id: "nope", action: "ADD_NOTE", note: "fine" }),
+    ).toEqual({
       ok: false,
-      error: "Write a note first.",
-    });
-    expect(checkConflictNote({ conflict_id: CONFLICT, note: "x".repeat(501) })).toMatchObject({
-      ok: false,
-    });
-    expect(checkConflictNote({ conflict_id: "nope", note: "fine" })).toEqual({
-      ok: false,
-      error: "That conflict could not be read. Reload the page and try again.",
+      error: "That conflict or action could not be read. Reload the page and try again.",
     });
   });
 
-  it("never shows the database message for a failed insert", () => {
-    expect(noteInsertError("42501")).toContain("row-level security");
-    expect(noteInsertError("PGRST205")).toContain("not deployed");
-    expect(noteInsertError("23503")).toContain("no longer exists");
-    expect(noteInsertError("XX000")).toBe("The note could not be saved. Try again in a moment.");
+  it("lets a closing decision go without a note, sending null, and refuses an unknown action", () => {
+    expect(
+      checkConflictDecision({ conflict_id: CONFLICT, action: "KEEP_FIRST", note: "  " }),
+    ).toEqual({ ok: true, input: { conflict_id: CONFLICT, action: "KEEP_FIRST", note: null } });
+    expect(
+      checkConflictDecision({ conflict_id: CONFLICT, action: "DELETE_EVENT", note: "" }),
+    ).toMatchObject({ ok: false });
+    expect(checkConflictDecision({ conflict_id: CONFLICT, action: null, note: "" })).toMatchObject({
+      ok: false,
+    });
   });
 
+  it("mirrors resolve_conflict(): which action is allowed for which type and status", () => {
+    expect(decisionBlocker("DUPLICATE_EXIT", "OPEN", "KEEP_FIRST")).toBeNull();
+    expect(decisionBlocker("DUPLICATE_ENTRY", "OPEN", "MARK_AS_TEST_ENTRY")).toBeNull();
+    expect(decisionBlocker("CLOCK_SKEW", "OPEN", "ACKNOWLEDGE")).toBeNull();
+    expect(decisionBlocker("CLOCK_SKEW", "OPEN", "KEEP_FIRST")).toContain("not available");
+    expect(decisionBlocker("ORPHAN_EXIT", "OPEN", "ACKNOWLEDGE")).toContain("not available");
+    expect(decisionBlocker("DUPLICATE_EXIT", "RESOLVED", "KEEP_SECOND")).toBe(
+      "This conflict is already resolved.",
+    );
+    // A note is always allowed, even on a resolved conflict.
+    expect(decisionBlocker("DUPLICATE_EXIT", "RESOLVED", "ADD_NOTE")).toBeNull();
+  });
+
+  it("never shows the database message when resolve_conflict refuses", () => {
+    expect(resolveConflictError("42501")).toContain("owner or manager");
+    expect(resolveConflictError("55000")).toContain("already resolved");
+    expect(resolveConflictError("P0002")).toContain("no longer exists");
+    expect(resolveConflictError("PGRST202")).toContain("not deployed");
+    expect(resolveConflictError("XX000")).toBe("Nothing was saved. Try again in a moment.");
+  });
   it("groups notes by conflict and masks numbers like the activity log", () => {
     const grouped = groupConflictNotes([
       {
@@ -94,7 +134,7 @@ const row: SyncConflictRow = {
 };
 
 describe("Conflicts page", () => {
-  it("opens Review with notes when notes can be written, and keeps deciding actions disabled", () => {
+  it("opens Review with notes and decisions when the session can write", () => {
     const html = renderToStaticMarkup(
       <ConflictsView
         rows={[row]}
@@ -104,10 +144,10 @@ describe("Conflicts page", () => {
         userId="u1"
       />,
     );
-    expect(html).toContain("Live: notes can be added");
+    expect(html).toContain("Live: conflicts can be resolved");
     expect(html).toContain("A note never closes a conflict.");
-    expect(html).toContain("Add note: open Review");
-    expect(html).toContain("Keep first. Unavailable:");
+    expect(html).toContain("Keep first");
+    expect(html).not.toContain("Unavailable:");
   });
 
   it("stays read-only and says why when notes cannot be read", () => {

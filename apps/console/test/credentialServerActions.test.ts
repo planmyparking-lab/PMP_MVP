@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   session: null as unknown,
   calls: [] as unknown[][],
   result: { data: null as unknown, error: null as unknown },
+  rpc: { data: null as unknown, error: null as unknown },
   single: { data: null as unknown, error: null as unknown },
 }));
 
@@ -28,6 +29,10 @@ vi.mock("../src/lib/supabase/server", () => ({
     q.then = (ok: (v: unknown) => unknown, bad: (e: unknown) => unknown) =>
       Promise.resolve(state.result).then(ok, bad);
     return {
+      rpc: async (fn: string, args: unknown) => {
+        state.calls.push(["rpc", fn, args]);
+        return state.rpc;
+      },
       from: (table: string) => {
         state.calls.push(["from", table]);
         return q;
@@ -37,7 +42,7 @@ vi.mock("../src/lib/supabase/server", () => ({
 }));
 
 import { revalidatePath } from "next/cache";
-import { addConflictNote } from "../app/conflicts/actions";
+import { addConflictNote, resolveConflict } from "../app/conflicts/actions";
 import { deactivateGuard, revokeDevice } from "../app/devices/actions";
 import { ACTION_IDLE, credentialUpdateError, nothingChanged } from "../src/lib/credentialActions";
 
@@ -71,7 +76,8 @@ beforeEach(() => {
   };
   state.calls = [];
   state.result = { data: [{ id: "x" }], error: null };
-  state.single = { data: { id: CONFLICT }, error: null };
+  state.single = { data: { id: CONFLICT, type: "DUPLICATE_EXIT", status: "OPEN" }, error: null };
+  state.rpc = { data: { id: "r1" }, error: null };
   vi.mocked(revalidatePath).mockClear();
 });
 
@@ -136,24 +142,101 @@ describe("revokeDevice", () => {
   });
 });
 
-describe("addConflictNote", () => {
-  it("writes the note as the signed-in user, after checking the conflict is in the session's facility", async () => {
+describe("addConflictNote (through resolve_conflict)", () => {
+  it("records the note with resolve_conflict after checking the conflict is in the session's facility", async () => {
     const r = await addConflictNote(
       ACTION_IDLE,
       form({ conflict_id: CONFLICT, note: " Checked " }),
     );
-    expect(r.ok).toBe(true);
+    expect(r).toEqual({ ok: true, message: "Note added. The conflict stays open." });
     expect(eqCalls()).toContainEqual(["eq", "facility_id", SESSION_FACILITY]);
     expect(state.calls).toContainEqual([
-      "insert",
-      { conflict_id: CONFLICT, action: "ADD_NOTE", note: "Checked", resolved_by: "user-1" },
+      "rpc",
+      "resolve_conflict",
+      { p_conflict_id: CONFLICT, p_action: "ADD_NOTE", p_note: "Checked" },
     ]);
+    // Direct inserts into conflict_resolutions are no longer permitted (0013).
+    expect(state.calls.some((c) => c[0] === "insert")).toBe(false);
   });
 
-  it("refuses a conflict of another facility without inserting", async () => {
+  it("refuses a conflict of another facility without calling the function", async () => {
     state.single = { data: null, error: null };
     const r = await addConflictNote(ACTION_IDLE, form({ conflict_id: CONFLICT, note: "x" }));
     expect(r).toEqual({ ok: false, message: "This conflict is not in the selected facility." });
-    expect(state.calls.some((c) => c[0] === "insert")).toBe(false);
+    expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
+  });
+});
+
+describe("resolveConflict", () => {
+  it("closes the conflict with the submitted action; the optional note goes as null when blank", async () => {
+    const r = await resolveConflict(
+      ACTION_IDLE,
+      form({ conflict_id: CONFLICT, action: "KEEP_FIRST", note: "" }),
+    );
+    expect(r).toEqual({ ok: true, message: "Decision recorded. The conflict is resolved." });
+    expect(state.calls).toContainEqual([
+      "rpc",
+      "resolve_conflict",
+      { p_conflict_id: CONFLICT, p_action: "KEEP_FIRST", p_note: null },
+    ]);
+    expect(revalidatePath).toHaveBeenCalledWith("/conflicts");
+    expect(revalidatePath).toHaveBeenCalledWith("/");
+  });
+
+  it("does not offer a note-only save the dashboard refresh (a note leaves the conflict open)", async () => {
+    await resolveConflict(
+      ACTION_IDLE,
+      form({ conflict_id: CONFLICT, action: "ADD_NOTE", note: "Called the guard" }),
+    );
+    expect(revalidatePath).toHaveBeenCalledWith("/conflicts");
+    expect(revalidatePath).not.toHaveBeenCalledWith("/");
+  });
+
+  it("refuses an action the conflict type does not allow, without calling the function", async () => {
+    state.single = { data: { id: CONFLICT, type: "CLOCK_SKEW", status: "OPEN" }, error: null };
+    const r = await resolveConflict(
+      ACTION_IDLE,
+      form({ conflict_id: CONFLICT, action: "KEEP_FIRST" }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("not available");
+    expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
+  });
+
+  it("refuses a closing action on a conflict that is already resolved", async () => {
+    state.single = {
+      data: { id: CONFLICT, type: "DUPLICATE_EXIT", status: "RESOLVED" },
+      error: null,
+    };
+    const r = await resolveConflict(
+      ACTION_IDLE,
+      form({ conflict_id: CONFLICT, action: "KEEP_SECOND" }),
+    );
+    expect(r).toEqual({ ok: false, message: "This conflict is already resolved." });
+    expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
+  });
+
+  it("ignores a facility sent in the form and maps a database refusal without echoing it", async () => {
+    state.rpc = { data: null, error: { code: "55000", message: "conflict already resolved" } };
+    const r = await resolveConflict(
+      ACTION_IDLE,
+      form({ conflict_id: CONFLICT, action: "KEEP_FIRST", facility_id: OTHER_FACILITY }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("already resolved");
+    expect(JSON.stringify(state.calls)).not.toContain(OTHER_FACILITY);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("does not touch the database for an unknown action or without a session", async () => {
+    expect(
+      (await resolveConflict(ACTION_IDLE, form({ conflict_id: CONFLICT, action: "DROP" }))).ok,
+    ).toBe(false);
+    state.session = { kind: "signed-out" };
+    expect(
+      (await resolveConflict(ACTION_IDLE, form({ conflict_id: CONFLICT, action: "KEEP_FIRST" })))
+        .ok,
+    ).toBe(false);
+    expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
   });
 });

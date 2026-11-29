@@ -2,7 +2,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 // ConflictsView opens a dialog that imports a server action; it is not called when rendering.
-vi.mock("../app/conflicts/actions", () => ({ addConflictNote: vi.fn() }));
+vi.mock("../app/conflicts/actions", () => ({
+  addConflictNote: vi.fn(),
+  resolveConflict: vi.fn(),
+}));
 import { ConflictsView } from "../src/components/ConflictsView";
 import { parseSyncConflictRow } from "../src/lib/conflicts";
 
@@ -22,14 +25,16 @@ const row = parseSyncConflictRow({
 });
 
 describe("ConflictsView row props", () => {
-  it("renders supplied rows and keeps all resolution actions unavailable", () => {
+  it("renders supplied rows and keeps Review disabled while not connected", () => {
     const html = renderToStaticMarkup(<ConflictsView rows={[row]} nowIso={NOW} />);
     expect(html).toContain(row.facility_id);
     expect(html).toContain("Over 24 hours");
     expect(html).toContain("Add note");
     expect(html).toContain("Acknowledge");
     expect(html).not.toContain("Keep first");
-    expect(html).toContain('aria-disabled="true"');
+    // Not connected: the Review button that opens the decision form is disabled.
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[^]*Review/);
+    expect(html).toContain("Review actions stay disabled until you are signed in");
   });
 
   it("renders an honest disconnected state for an empty supplied result", () => {

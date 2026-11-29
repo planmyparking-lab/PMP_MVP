@@ -1,33 +1,30 @@
 "use client";
 
 import { useActionState, useEffect } from "react";
-import { addConflictNote } from "../../app/conflicts/actions";
-import { CONFLICT_ACTION_LABELS, allowedConflictActions } from "../lib/conflicts";
-import type { ConflictType } from "../lib/conflicts";
+import { resolveConflict } from "../../app/conflicts/actions";
+import { CONFLICT_ACTION_LABELS, allowedConflictActions, isClosingAction } from "../lib/conflicts";
+import type { ConflictStatus, ConflictType } from "../lib/conflicts";
 import { MAX_CONFLICT_NOTE_LENGTH } from "../lib/conflictNotes";
 import type { ConflictNote } from "../lib/conflictNotes";
 import { ACTION_IDLE } from "../lib/credentialActions";
 import type { ActionState } from "../lib/credentialActions";
 import { formatIstDateTime } from "../lib/format";
 import { Modal } from "./ui/Modal";
-import { Button, UnavailableButton } from "./ui/primitives";
+import { Button } from "./ui/primitives";
 import { useToast } from "./ui/Toast";
 
 export interface ConflictReviewTarget {
   id: string;
   type: ConflictType;
+  status: ConflictStatus;
   typeLabel: string;
   typeText: string;
   eventCount: number;
 }
 
-/** Why the deciding actions stay disabled (OQ-49). */
-export const DECIDE_UNAVAILABLE =
-  "Closing a conflict needs the resolve_conflict function, which changes the status and records the decision together. It is not built yet (OQ-49).";
-
 /**
- * CON-07 review dialog: what the conflict means, the notes recorded so far, and "Add note". Notes never close the
- * conflict. The deciding actions are listed but disabled until resolve_conflict exists.
+ * CON-07 review dialog: what the conflict means, the notes recorded so far, and one form to decide or add a note. The
+ * decisions call resolve_conflict (0013, OQ-49): a closing one resolves the conflict, once; a note never does.
  */
 export function ConflictReviewDialog({
   target,
@@ -52,21 +49,6 @@ export function ConflictReviewDialog({
       {target && (
         <div className="stack">
           <p>{target.typeText}</p>
-          <div>
-            <div className="small muted" style={{ marginBottom: 6 }}>
-              Decisions
-            </div>
-            <div className="row">
-              {allowedConflictActions(target.type)
-                .filter((a) => a !== "ADD_NOTE")
-                .map((a) => (
-                  <UnavailableButton key={a} reason={DECIDE_UNAVAILABLE}>
-                    {CONFLICT_ACTION_LABELS[a]}
-                  </UnavailableButton>
-                ))}
-            </div>
-          </div>
-
           <div>
             <div className="small muted" style={{ marginBottom: 6 }}>
               Notes ({notes.length})
@@ -94,7 +76,13 @@ export function ConflictReviewDialog({
               <div>{notesUnavailable}</div>
             </div>
           ) : (
-            <NoteForm key={target.id} conflictId={target.id} onDone={onClose} />
+            <DecisionForm
+              key={target.id}
+              conflictId={target.id}
+              type={target.type}
+              status={target.status}
+              onDone={onClose}
+            />
           )}
         </div>
       )}
@@ -102,9 +90,19 @@ export function ConflictReviewDialog({
   );
 }
 
-function NoteForm({ conflictId, onDone }: { conflictId: string; onDone: () => void }) {
+function DecisionForm({
+  conflictId,
+  type,
+  status,
+  onDone,
+}: {
+  conflictId: string;
+  type: ConflictType;
+  status: ConflictStatus;
+  onDone: () => void;
+}) {
   const [state, action, pending] = useActionState<ActionState, FormData>(
-    addConflictNote,
+    resolveConflict,
     ACTION_IDLE,
   );
   const toast = useToast();
@@ -115,11 +113,14 @@ function NoteForm({ conflictId, onDone }: { conflictId: string; onDone: () => vo
     }
   }, [state, toast, onDone]);
 
+  const open = status === "OPEN";
+  const closing = open ? allowedConflictActions(type).filter(isClosingAction) : [];
+
   return (
     <form action={action} className="stack-sm">
       <input suppressHydrationWarning type="hidden" name="conflict_id" value={conflictId} />
       <div className="field">
-        <label htmlFor="conflict-note">Add a note</label>
+        <label htmlFor="conflict-note">Note</label>
         <textarea
           suppressHydrationWarning
           id="conflict-note"
@@ -128,11 +129,10 @@ function NoteForm({ conflictId, onDone }: { conflictId: string; onDone: () => vo
           rows={3}
           maxLength={MAX_CONFLICT_NOTE_LENGTH}
           placeholder="What did you check, or who will follow up?"
-          required
         />
         <span className="small muted">
-          The note is saved with your account and the time; the conflict stays open. Words with
-          numbers (vehicle or phone numbers) are hidden when notes are shown.
+          Saved with your account and the time. Required for a note, optional for a decision. Words
+          with numbers (vehicle or phone numbers) are hidden when notes are shown.
         </span>
       </div>
       {!state.ok && state.message && (
@@ -140,9 +140,37 @@ function NoteForm({ conflictId, onDone }: { conflictId: string; onDone: () => vo
           <div>{state.message}</div>
         </div>
       )}
-      <Button variant="primary" type="submit" disabled={pending} icon="check">
-        {pending ? "Saving…" : "Save note"}
-      </Button>
+      {closing.length > 0 && (
+        <div>
+          <div className="small muted" style={{ marginBottom: 6 }}>
+            Decide (closes the conflict and cannot be undone)
+          </div>
+          <div className="row">
+            {closing.map((a) => (
+              <Button key={a} type="submit" name="action" value={a} disabled={pending}>
+                {CONFLICT_ACTION_LABELS[a]}
+              </Button>
+            ))}
+          </div>
+          <span className="small muted">
+            A decision records what you chose. How reports and the dashboard count the events is
+            still undecided (OQ-55), so no figure changes yet.
+          </span>
+        </div>
+      )}
+      <div>
+        <Button
+          variant="primary"
+          type="submit"
+          name="action"
+          value="ADD_NOTE"
+          disabled={pending}
+          icon="check"
+        >
+          {pending ? "Saving…" : "Save note only"}
+        </Button>
+      </div>
+      {!open && <p className="small muted">This conflict is resolved. You can still add notes.</p>}
     </form>
   );
 }
