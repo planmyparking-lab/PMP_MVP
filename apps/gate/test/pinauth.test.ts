@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   PIN_PBKDF2_ITERATIONS,
   PIN_PBKDF2_KEY_BYTES,
+  PIN_SALT_BYTES,
   bytesToHex,
   constantTimeEqual,
   countsTowardLockout,
@@ -31,21 +32,41 @@ const HASH_7319_SALT_32 = "5a2fcef16e3d3dcb981eed3347070ad6716330e8162ced99aaf0e
 const SALT_16 = "00112233445566778899aabbccddeeff";
 const HASH_123456_SALT_16 = "1d44f879854c5e777dd01c8275d58b1e976e7038ae2860fd82d69d1d2f3d610b";
 const HASH_0000_SALT_16 = "c60064d3d5d63d0940ff484da6e2cd214fdffbcbc75f58c767d20ae24ea73dc5";
+const HASH_7319_SALT_16 = "68d497830d34c9e8097592af6654b274ae057a48694fb988e80be42e7cfbc53d";
+
+/**
+ * Two rows exactly as `supabase/seed/generate.mjs` writes them (first two guards of the first
+ * facility, PINs 1111 and 2222): bare hex hash, 16-byte salt stored as hex. If the generator's
+ * format ever drifts from `set_staff_pin()` again, these stop verifying.
+ */
+const SEEDED = [
+  {
+    pin: "1111",
+    pinSalt: "be8a02ac4c2db21d4003da5ea3820ce8",
+    pinHash: "fbfe76a2f71c99fd3a6d90a6776cb2d71c6de4b57c981a72164ae10b3c91e329",
+  },
+  {
+    pin: "2222",
+    pinSalt: "c0b490c9ad77f0603c92322e9f592055",
+    pinHash: "6279c6a6842e006a50914ea421ab9ef6bc991283052395b72182632fce6c827a",
+  },
+];
 
 function record(overrides: Partial<StaffPinRecord> = {}): StaffPinRecord {
   return {
     staffId: STAFF,
-    pinHash: HASH_7319_SALT_32,
-    pinSalt: SALT_32,
+    pinHash: HASH_7319_SALT_16,
+    pinSalt: SALT_16,
     active: true,
     ...overrides,
   };
 }
 
 describe("scheme parameters (OQ-74)", () => {
-  it("are PBKDF2-HMAC-SHA256 at 100,000 iterations with a 32-byte key", () => {
+  it("are PBKDF2-HMAC-SHA256 at 100,000 iterations with a 32-byte key and a 16-byte salt", () => {
     expect(PIN_PBKDF2_ITERATIONS).toBe(100_000);
     expect(PIN_PBKDF2_KEY_BYTES).toBe(32);
+    expect(PIN_SALT_BYTES).toBe(16);
   });
 });
 
@@ -72,6 +93,9 @@ describe("derivePinKey: known-answer vectors", () => {
   it("matches full-strength (100,000 iteration) hashes for 16- and 32-byte salts", async () => {
     expect(await hexOf("7319", hexToBytes(SALT_32)!, PIN_PBKDF2_ITERATIONS)).toBe(
       HASH_7319_SALT_32,
+    );
+    expect(await hexOf("7319", hexToBytes(SALT_16)!, PIN_PBKDF2_ITERATIONS)).toBe(
+      HASH_7319_SALT_16,
     );
     expect(await hexOf("123456", hexToBytes(SALT_16)!, PIN_PBKDF2_ITERATIONS)).toBe(
       HASH_123456_SALT_16,
@@ -107,9 +131,23 @@ describe("verifyPin", () => {
     expect(await verifyPin(STAFF, "7319", record())).toEqual({ ok: true });
   });
 
-  it("accepts a record with a 16-byte salt (salt length is not fixed by this code)", async () => {
+  it("accepts a six-digit PIN", async () => {
     const r = record({ pinSalt: SALT_16, pinHash: HASH_123456_SALT_16 });
     expect(await verifyPin(STAFF, "123456", r)).toEqual({ ok: true });
+  });
+
+  it("refuses a salt that is not 16 bytes, even when the hash matches it", async () => {
+    // HASH_7319_SALT_32 is the right PBKDF2 output for this 32-byte salt, but set_staff_pin()
+    // never writes one, so such a row is not ours and must not log anyone in.
+    const r = record({ pinSalt: SALT_32, pinHash: HASH_7319_SALT_32 });
+    expect(await verifyPin(STAFF, "7319", r)).toEqual({ ok: false, reason: "CORRUPT_RECORD" });
+  });
+
+  it("verifies the demo rows written by supabase/seed/generate.mjs", async () => {
+    for (const row of SEEDED) {
+      const r = record({ pinSalt: row.pinSalt, pinHash: row.pinHash });
+      expect(await verifyPin(STAFF, row.pin, r)).toEqual({ ok: true });
+    }
   });
 
   it("accepts a PIN with leading zeros", async () => {
@@ -118,7 +156,7 @@ describe("verifyPin", () => {
   });
 
   it("accepts upper-case hex in the stored record", async () => {
-    const r = record({ pinSalt: SALT_32.toUpperCase(), pinHash: HASH_7319_SALT_32.toUpperCase() });
+    const r = record({ pinSalt: SALT_16.toUpperCase(), pinHash: HASH_7319_SALT_16.toUpperCase() });
     expect(await verifyPin(STAFF, "7319", r)).toEqual({ ok: true });
   });
 
@@ -172,18 +210,18 @@ describe("verifyPin", () => {
     for (const r of [
       record({ pinHash: "not-hex" }),
       record({ pinSalt: "abc" }),
-      record({ pinHash: HASH_7319_SALT_32.slice(0, 62) }),
-      record({ pinHash: `${HASH_7319_SALT_32}00` }),
+      record({ pinHash: HASH_7319_SALT_16.slice(0, 62) }),
+      record({ pinHash: `${HASH_7319_SALT_16}00` }),
+      record({ pinSalt: SALT_16.slice(0, 30) }),
     ]) {
       expect(await verifyPin(STAFF, "7319", r)).toEqual({ ok: false, reason: "CORRUPT_RECORD" });
     }
   });
 
-  it("reports CORRUPT_RECORD for the seed's older 'pbkdf2-sha256$...' hash format", async () => {
-    // supabase/seed/generate.mjs stores `pbkdf2-sha256$100000$<hex>` with the hex salt used as
-    // text. That is not the OQ-74 format, so such demo rows cannot verify until the seed is
-    // regenerated; they must fail closed and never log a guard in.
-    const seeded = record({ pinHash: `pbkdf2-sha256$100000$${HASH_7319_SALT_32}` });
+  it("reports CORRUPT_RECORD for the old 'pbkdf2-sha256$...' hash format", async () => {
+    // The seed generator used to store `pbkdf2-sha256$100000$<hex>` (fixed in #84). A phone that
+    // still has such a row from an old seed must fail closed, never log a guard in.
+    const seeded = record({ pinHash: `pbkdf2-sha256$100000$${HASH_7319_SALT_16}` });
     expect(await verifyPin(STAFF, "7319", seeded)).toEqual({
       ok: false,
       reason: "CORRUPT_RECORD",

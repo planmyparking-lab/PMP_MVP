@@ -7,10 +7,10 @@ import { pinShapeError } from "./pinSession";
  * Offline PIN verification (GATE-09 sequence 4, `src/auth/pinAuth.ts`).
  *
  * This is the verifying half of the scheme decided in OQ-74 and written on the database side
- * by `set_staff_pin()` (`supabase/migrations/0013_set_staff_pin.sql`). It must reproduce that
+ * by `set_staff_pin()` (`supabase/migrations/0015_set_staff_pin.sql`). It must reproduce that
  * algorithm exactly, or no guard can ever log in:
  *
- *   PBKDF2-HMAC-SHA256, 100,000 iterations, 32-byte derived key,
+ *   PBKDF2-HMAC-SHA256, 100,000 iterations, 32-byte derived key, 16-byte random salt,
  *   password = the entered PIN as UTF-8, salt = `pin_salt` hex-decoded to raw bytes,
  *   result hex-encoded (lowercase) and compared with `pin_hash`.
  *
@@ -30,13 +30,15 @@ import { pinShapeError } from "./pinSession";
 /** Parameters of the OQ-74 scheme. Changing any of them breaks every stored hash. */
 export const PIN_PBKDF2_ITERATIONS = 100_000;
 export const PIN_PBKDF2_KEY_BYTES = 32;
+/** `set_staff_pin()` writes a fresh 16-byte salt (`gen_random_bytes(16)`); any other size is not ours. */
+export const PIN_SALT_BYTES = 16;
 
 /** The row shape synced to the device (IC-06): what `staff_for_device` gives per guard. */
 export type StaffPinRecord = {
   staffId: string;
   /** Lowercase hex of the PBKDF2 output (64 characters for the 32-byte key). */
   pinHash: string | null | undefined;
-  /** Lowercase hex of the per-PIN random salt. Any non-empty even length; not fixed here. */
+  /** Lowercase hex of the per-PIN random salt: 16 bytes, so 32 hex characters. */
   pinSalt: string | null | undefined;
   /** Deactivated staff never log in; they also leave the picker after the next sync. */
   active: boolean;
@@ -52,7 +54,7 @@ export type PinVerification =
        * - `INACTIVE`: the guard is deactivated;
        * - `WRONG_STAFF`: the record is not the one the guard chose (a caller bug; refused);
        * - `NO_PIN_SET`: no hash or salt on this phone yet (never synced, or no PIN set);
-       * - `CORRUPT_RECORD`: hash or salt is not valid hex of the expected size.
+       * - `CORRUPT_RECORD`: hash or salt is not valid hex of the expected size (32-byte hash, 16-byte salt).
        */
       reason:
         "MISMATCH" | "BAD_PIN_SHAPE" | "INACTIVE" | "WRONG_STAFF" | "NO_PIN_SET" | "CORRUPT_RECORD";
@@ -81,8 +83,9 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
 
 /**
  * The raw PBKDF2-HMAC-SHA256 step, with the iteration count explicit so the published test
- * vectors (RFC 6070 style, as in `set_staff_pin.test.sql`) can check it cheaply. Production
- * code goes through `verifyPin`, which always uses `PIN_PBKDF2_ITERATIONS`.
+ * vectors (RFC 6070 style, as in `set_staff_pin.test.sql`) can check it cheaply. Exported for
+ * those tests only: app code must go through `verifyPin`, which always uses
+ * `PIN_PBKDF2_ITERATIONS` and checks the salt and hash sizes first.
  */
 export async function derivePinKey(
   pin: string,
@@ -131,7 +134,12 @@ export async function verifyPin(
 
   const salt = hexToBytes(record.pinSalt);
   const expected = hexToBytes(record.pinHash);
-  if (salt === null || expected === null || expected.length !== PIN_PBKDF2_KEY_BYTES) {
+  if (
+    salt === null ||
+    expected === null ||
+    salt.length !== PIN_SALT_BYTES ||
+    expected.length !== PIN_PBKDF2_KEY_BYTES
+  ) {
     return { ok: false, reason: "CORRUPT_RECORD" };
   }
 
