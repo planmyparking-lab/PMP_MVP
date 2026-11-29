@@ -33,7 +33,12 @@ Deno.serve(async (req) => {
   const expected = Deno.env.get("REPORT_JOB_KEY");
   if (!expected) {
     // No run is identified yet; the run stays 'running' until the stale-run retry re-dispatches it.
-    console.log(JSON.stringify({ event: "report_job_config_error", message: "missing function secret REPORT_JOB_KEY" }));
+    console.log(
+      JSON.stringify({
+        event: "report_job_config_error",
+        message: "missing function secret REPORT_JOB_KEY",
+      }),
+    );
     return new Response("misconfigured", { status: 500 });
   }
   if (!bearer || !sameSecret(bearer, expected)) {
@@ -62,7 +67,12 @@ Deno.serve(async (req) => {
       mailFrom: need("REPORT_MAIL_FROM"),
     };
   } catch (e) {
-    console.log(JSON.stringify({ event: "report_job_config_error", message: e instanceof Error ? e.message : "error" }));
+    console.log(
+      JSON.stringify({
+        event: "report_job_config_error",
+        message: e instanceof Error ? e.message : "error",
+      }),
+    );
     try {
       const runId = (body as { job_run_id: string }).job_run_id;
       const url = Deno.env.get("SUPABASE_URL");
@@ -70,7 +80,11 @@ Deno.serve(async (req) => {
       if (url && key) {
         await createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
           .from("job_runs")
-          .update({ status: "failed", detail: { reason: "function_secret_missing" }, finished_at: new Date().toISOString() })
+          .update({
+            status: "failed",
+            detail: { reason: "function_secret_missing" },
+            finished_at: new Date().toISOString(),
+          })
           .eq("id", runId);
       }
     } catch {
