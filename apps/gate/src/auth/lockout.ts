@@ -9,9 +9,8 @@
  *
  * Pure state-over-record module: no secure-store import, no Date.now — the caller supplies an
  * injected monotonic clock (`elapsedMs()`), following the D.15 fake-clock convention. PIN
- * verification itself (`verifyPin`) stays outside this module: the hash algorithm/parameters
- * are agreed with Akanksha in IC-06 (PBKDF2 or scrypt via a vetted library) and are not decided
- * yet, so there is nothing correct to compare against — this file never touches PIN material.
+ * verification itself (`verifyPin`, PBKDF2-HMAC-SHA256 per OQ-74) lives in `pinAuth.ts`; this
+ * file never touches PIN material and only counts the failures the caller reports.
  */
 
 export const LOCKOUT_MAX_FAILS = 5;

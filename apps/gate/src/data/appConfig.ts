@@ -23,10 +23,10 @@ import type { PassRow } from "../domain/pass";
  * - zones/capacities/zonal membership are invented DEMO facility shape (any production zone
  *   layout comes from the wizard) — zone ids are UUIDs because IC-01 ENTRY/ZONE_COUNT payloads
  *   require `zone_id: uuid`;
- * - staff rows carry NO PIN hash parameters at all (IC-06 pending with Akanksha): the verified
- *   part of identity does not exist until then, and the PIN path cannot verify anything without
- *   the agreed hash parameters — login stays verify-free and the dev bypass is explicit. Staff
- *   ids are UUIDs because the IC-01 envelope requires `staff_id: uuid` on every event;
+ * - the DEV staff rows carry no PIN hash or salt: real hashes only arrive through the synced
+ *   `staff_for_device` rows (IC-06, scheme OQ-74), which this dev shell does not have. The PIN
+ *   path therefore answers "no PIN set" for them and the dev bypass stays explicit. Staff ids
+ *   are UUIDs because the IC-01 envelope requires `staff_id: uuid` on every event;
  * - passes are demo rows to exercise the four lookup states (VALID, EXPIRED, NOT_FOUND, DUES).
  */
 
@@ -35,6 +35,14 @@ export type StaffSeed = {
   name: string;
   /** GATE-06 role gate + GATE-07 supervisor rule; exact role vocabulary is IC-06/IC-05's owner. */
   role: "GUARD" | "SUPERVISOR";
+  /**
+   * IC-06 PIN record as synced by `staff_for_device`: lowercase hex PBKDF2 output and salt
+   * (OQ-74). Absent on the DEV seed, so the picker's PIN check answers "no PIN set" there.
+   */
+  pinHash?: string | null;
+  pinSalt?: string | null;
+  /** Deactivated staff are hidden from the picker and refused; absent means active. */
+  active?: boolean;
 };
 
 export type GateAppConfig = {
@@ -46,7 +54,7 @@ export type GateAppConfig = {
   readonly tariffs: readonly Tariff[];
   /** Demo pass rows (NOT synced data). */
   readonly passes: readonly PassRow[];
-  /** Demo staff (no hashes; IC-06 pending). */
+  /** Demo staff (no hashes in the DEV seed). */
   readonly staff: readonly StaffSeed[];
   /** GATE-06 variance threshold (null → sheet default 0 + reason on any variance). */
   readonly varianceThresholdPaise: number | null;
