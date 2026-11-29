@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { pbkdf2Sync } from "node:crypto";
 import { generate, STAFF_PINS, PIN_ITERATIONS } from "./generate.mjs";
 

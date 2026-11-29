@@ -14,6 +14,7 @@
 //
 // Fares follow the tariff rule JSON (IC-04) and are cross-checked against @pmp/domain fare() in
 // apps/console/test/demoSeed.test.ts.
+import { Buffer } from "node:buffer";
 import { pbkdf2Sync } from "node:crypto";
 
 export const SEED = 0x504d50; // "PMP"
