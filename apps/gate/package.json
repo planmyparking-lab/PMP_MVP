@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@noble/hashes": "2.4.0",
     "@pmp/contracts": "workspace:*",
     "@pmp/domain": "workspace:*",
     "@pmp/sync-rules": "workspace:*",
