@@ -3,11 +3,11 @@
 TypeScript types for the `public` schema (CLD-02, `supabase gen types typescript`). `index.ts` is generated: do not edit
 it by hand. This package has no consumers yet; the Console still uses `apps/console/src/lib/data/types.ts`.
 
-**Covers:** migrations `0001` to `0011` on `main` (15 tables, the views `staff_for_device`, `v_daily_kpis` and `v_hourly`,
+**Covers:** migrations `0001` to `0015` on `main` (15 tables, the views `staff_for_device`, `v_daily_kpis` and `v_hourly`,
 and the public functions). Check this against `supabase/migrations/` before relying on it: nothing in CI compares the
-two, so a migration merged after `0011` makes this file stale until it is regenerated.
+two, so a migration merged after `0015` makes this file stale until it is regenerated.
 
-## How this file was produced (27 Nov 2026)
+## How this file was produced (27 Nov 2026; regenerated for 0012-0015 on 29 Nov 2026)
 
 1. Create a throwaway database on the local Supabase Postgres container (never the working local database).
 2. Apply `scripts/ci-supabase-stub.sql`, then every file in `supabase/migrations/` in order, with `ON_ERROR_STOP`.
