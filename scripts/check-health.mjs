@@ -10,7 +10,8 @@
 // It sends no credentials and no cookies, refuses a URL that carries credentials, and refuses plain http except for
 // localhost. It prints the origin, the HTTP status and a short lowercase status word from the body, never the body
 // itself. Exit codes: 0 healthy, 1 unhealthy after all attempts, 2 usage error.
-// Nothing calls this yet: no Console deploy URL exists (docs/development/deployment.md, "Not implemented").
+// Manual/operator tool with retries (for example after a production deploy). deploy-staging.yml still runs its own
+// single curl against $CONSOLE_URL/api/health; this script is not wired into any workflow.
 import { Buffer } from "node:buffer";
 import http from "node:http";
 import https from "node:https";

@@ -93,6 +93,8 @@ The Console `/api/health` route **exists** (`apps/console/app/api/health/route.t
 request to `facilities` and answers 200 or 503 with no data. A permission error (42501) still counts as "database
 reachable", so it keeps working once the `0010` RLS policies are in force. Only a connection failure or a 5xx is 503.
 
+To check a deployed Console with retries: `node scripts/check-health.mjs --url https://<console-host>` (exit 0 only on HTTP 200 `{"status":"ok"}`; tests: `pnpm test:scripts`).
+
 All **[manual]** and not started: Sentry projects (gate, console, functions) with DSNs in secrets; an uptime monitor
 hitting `/api/health` every minute, paging after 2 consecutive failures; a named weekly on-call and the escalation
 order. Alert catalog: [alerts.md](alerts.md).
