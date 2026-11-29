@@ -75,7 +75,7 @@ export default function LoginScreen() {
       return;
     }
     const candidate = port.config.staff.find((row) => row.staffId === staffId);
-    if (candidate === undefined || candidate.active === false) {
+    if (candidate === undefined) {
       setError(t("login.chooseStaff"));
       return;
     }
@@ -98,7 +98,7 @@ export default function LoginScreen() {
           staffId: candidate.staffId,
           pinHash: candidate.pinHash,
           pinSalt: candidate.pinSalt,
-          active: true, // deactivated guards were refused above
+          active: candidate.active !== false,
         });
       } catch {
         setError(t("login.verifyFailed"));

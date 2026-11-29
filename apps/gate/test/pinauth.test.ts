@@ -17,6 +17,10 @@ import {
  * with Node's `crypto.pbkdf2Sync(pin, salt, 100000, 32, "sha256")`, not with the library under
  * test; the four short vectors are the same ones `supabase/tests/set_staff_pin.test.sql` asserts
  * for the database function, so both halves are held to the same answers.
+ *
+ * The two full-strength vectors (PIN 7319 with the 32-byte salt, PIN 123456 with the 16-byte
+ * salt) were also produced by running PR #84's own `pbkdf2_hmac_sha256()` SQL function in
+ * PostgreSQL 16 and came out identical, so a hash written by `set_staff_pin()` verifies here.
  */
 
 const STAFF = "0190a000-0000-7000-8000-0000000000a1";
@@ -173,6 +177,24 @@ describe("verifyPin", () => {
     ]) {
       expect(await verifyPin(STAFF, "7319", r)).toEqual({ ok: false, reason: "CORRUPT_RECORD" });
     }
+  });
+
+  it("reports CORRUPT_RECORD for the seed's older 'pbkdf2-sha256$...' hash format", async () => {
+    // supabase/seed/generate.mjs stores `pbkdf2-sha256$100000$<hex>` with the hex salt used as
+    // text. That is not the OQ-74 format, so such demo rows cannot verify until the seed is
+    // regenerated; they must fail closed and never log a guard in.
+    const seeded = record({ pinHash: `pbkdf2-sha256$100000$${HASH_7319_SALT_32}` });
+    expect(await verifyPin(STAFF, "7319", seeded)).toEqual({
+      ok: false,
+      reason: "CORRUPT_RECORD",
+    });
+  });
+
+  it("refuses a deactivated guard whatever PIN is typed, without deriving anything", async () => {
+    expect(await verifyPin(STAFF, "0000", record({ active: false }))).toEqual({
+      ok: false,
+      reason: "INACTIVE",
+    });
   });
 
   it("never puts the PIN in its result", async () => {
