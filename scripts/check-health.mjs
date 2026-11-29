@@ -9,20 +9,36 @@
 // is healthy.
 // It sends no credentials and no cookies, refuses a URL that carries credentials, and refuses plain http except for
 // localhost. It prints the origin, the HTTP status and a short lowercase status word from the body, never the body
-// itself. Exit codes: 0 healthy, 1 unhealthy after all attempts, 2 usage error.
+// itself. Each attempt has one overall deadline of --timeout-ms (not an idle timeout), so a server that trickles
+// bytes cannot hold it open. A 404 is permanent (a wrong --path or a route that does not exist), so it is reported at
+// once instead of being retried. The delay between attempts is fixed on purpose: this is a small manual tool.
+// Exit codes: 0 healthy, 1 unhealthy after all attempts, 2 usage error.
 // Manual/operator tool with retries (for example after a production deploy). deploy-staging.yml still runs its own
 // single curl against $CONSOLE_URL/api/health; this script is not wired into any workflow.
 import { Buffer } from "node:buffer";
 import http from "node:http";
 import https from "node:https";
 import { URL } from "node:url";
+import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const DEFAULT_PATH = "/api/health";
 export const DEFAULTS = { attempts: 3, delayMs: 5000, timeoutMs: 10000 };
 export const LIMITS = { maxAttempts: 10, maxDelayMs: 60000, maxTimeoutMs: 60000 };
 const MAX_BODY_BYTES = 4096;
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const LOOPBACK_V4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+/**
+ * True only for a loopback host: `localhost` (with or without a trailing dot), any 127.0.0.0/8 address, or [::1].
+ * `new URL` has already lower-cased the name and turned forms such as 127.1 or 0x7f.1 into dotted decimal. A name that
+ * merely contains these words (127.0.0.1.example.com, localhost.example.com, x.localhost) is not loopback: it
+ * resolves through DNS and could point anywhere, so it must use https.
+ */
+export function isLoopbackHost(hostname) {
+  const host = typeof hostname === "string" ? hostname.toLowerCase() : "";
+  if (host === "localhost" || host === "localhost." || host === "[::1]") return true;
+  return LOOPBACK_V4.test(host) && host.split(".").every((octet) => Number(octet) <= 255);
+}
 
 /** Usage text for an argument error. */
 export const USAGE =
@@ -34,6 +50,12 @@ function wholeNumber(text, min, max) {
   return n >= min && n <= max ? n : null;
 }
 
+const NUMERIC_FLAGS = {
+  "--attempts": { key: "attempts", min: 1, max: LIMITS.maxAttempts },
+  "--delay-ms": { key: "delayMs", min: 0, max: LIMITS.maxDelayMs },
+  "--timeout-ms": { key: "timeoutMs", min: 1, max: LIMITS.maxTimeoutMs },
+};
+
 /** Parses argv (without node and script). Returns { args } or { error } with a message that never echoes the URL. */
 export function parseArgs(argv) {
   const out = { url: null, path: DEFAULT_PATH, ...DEFAULTS };
@@ -41,23 +63,14 @@ export function parseArgs(argv) {
     const flag = argv[i];
     const value = argv[i + 1];
     if (value === undefined) return { error: `missing value for ${flag}` };
+    const numeric = Object.hasOwn(NUMERIC_FLAGS, flag) ? NUMERIC_FLAGS[flag] : null;
     if (flag === "--url") out.url = value;
     else if (flag === "--path") out.path = value;
-    else if (flag === "--attempts") {
-      const n = wholeNumber(value, 1, LIMITS.maxAttempts);
+    else if (numeric) {
+      const n = wholeNumber(value, numeric.min, numeric.max);
       if (n === null)
-        return { error: `--attempts must be a whole number from 1 to ${LIMITS.maxAttempts}` };
-      out.attempts = n;
-    } else if (flag === "--delay-ms") {
-      const n = wholeNumber(value, 0, LIMITS.maxDelayMs);
-      if (n === null)
-        return { error: `--delay-ms must be a whole number from 0 to ${LIMITS.maxDelayMs}` };
-      out.delayMs = n;
-    } else if (flag === "--timeout-ms") {
-      const n = wholeNumber(value, 1, LIMITS.maxTimeoutMs);
-      if (n === null)
-        return { error: `--timeout-ms must be a whole number from 1 to ${LIMITS.maxTimeoutMs}` };
-      out.timeoutMs = n;
+        return { error: `${flag} must be a whole number from ${numeric.min} to ${numeric.max}` };
+      out[numeric.key] = n;
     } else return { error: `unknown option ${flag}` };
   }
   if (!out.url) return { error: "--url is required" };
@@ -79,7 +92,7 @@ export function buildTarget(baseUrl, path = DEFAULT_PATH) {
     return { error: "only http and https URLs are supported" };
   if (base.username !== "" || base.password !== "")
     return { error: "the URL must not carry credentials" };
-  if (base.protocol === "http:" && !LOCAL_HOSTS.has(base.hostname))
+  if (base.protocol === "http:" && !isLoopbackHost(base.hostname))
     return { error: "plain http is only allowed for localhost; use https" };
   if (base.search !== "" || base.hash !== "")
     return { error: "the URL must not carry a query string or fragment" };
@@ -90,33 +103,49 @@ export function buildTarget(baseUrl, path = DEFAULT_PATH) {
   return { target };
 }
 
-/** Real HTTP request: GET, no redirects, no credentials, a size limit on the body and a hard timeout. */
+/**
+ * Real HTTP request: GET, no redirects, no credentials, a size limit on the body and ONE overall deadline of
+ * `timeoutMs` for the whole attempt (connect, headers and body), however slowly bytes arrive. When it expires the
+ * request is destroyed and the promise rejects with Error("timeout"). Resolves with { status, word } only: the body is
+ * read (up to MAX_BODY_BYTES) to find the short status word and is never returned.
+ */
 export function requestOnce(target, timeoutMs) {
   return new Promise((resolve, reject) => {
     const client = target.protocol === "https:" ? https : http;
+    let timer = null;
+    let settled = false;
+    const finish = (settle, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      settle(value);
+    };
     const req = client.request(
       target,
       { method: "GET", headers: { accept: "application/json", "user-agent": "pmp-check-health" } },
       (res) => {
         const chunks = [];
         let size = 0;
+        // Close and error both end the response: report what was read so far, never a partial body.
+        const done = () =>
+          finish(resolve, {
+            status: res.statusCode ?? 0,
+            word: statusWord(Buffer.concat(chunks).toString("utf8")),
+          });
         res.on("data", (chunk) => {
           size += chunk.length;
           if (size <= MAX_BODY_BYTES) chunks.push(chunk);
           else res.destroy();
         });
-        res.on("close", () =>
-          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }),
-        );
-        res.on("error", () =>
-          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }),
-        );
+        res.on("close", done);
+        res.on("error", done);
       },
     );
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error("timeout"));
-    });
-    req.on("error", (err) => reject(err));
+    timer = setTimeout(() => {
+      finish(reject, new Error("timeout"));
+      req.destroy();
+    }, timeoutMs);
+    req.on("error", (err) => finish(reject, err));
     req.end();
   });
 }
@@ -132,11 +161,15 @@ export function statusWord(body) {
   }
 }
 
-/** Healthy only for HTTP 200 and {"status":"ok"}. */
-export function classify({ status, body }) {
-  const word = statusWord(body);
+/** Healthy only for HTTP 200 and {"status":"ok"}. Takes { status, word } as returned by requestOnce. */
+export function classify({ status, word }) {
   if (status === 200 && word === "ok") return { healthy: true, reason: "HTTP 200, status ok" };
-  return { healthy: false, reason: `HTTP ${status}, status ${JSON.stringify(word)}` };
+  return {
+    healthy: false,
+    // A 404 will not fix itself on a retry (wrong --path, or the route is not deployed).
+    permanent: status === 404,
+    reason: `HTTP ${status}, status ${JSON.stringify(word)}`,
+  };
 }
 
 /**
@@ -154,6 +187,7 @@ export async function checkHealth(
       reason = result.reason;
       log(`attempt ${n}/${attempts}: ${result.healthy ? "healthy" : "unhealthy"} (${reason})`);
       if (result.healthy) return { ok: true, attempts: n, reason };
+      if (result.permanent) return { ok: false, attempts: n, reason: `${reason}; not retried` };
     } catch (err) {
       reason = err instanceof Error && err.message === "timeout" ? "timeout" : "connection error";
       log(`attempt ${n}/${attempts}: unhealthy (${reason})`);

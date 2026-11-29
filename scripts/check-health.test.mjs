@@ -4,11 +4,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
+import { clearInterval, setInterval, setTimeout } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import {
   buildTarget,
   checkHealth,
   classify,
+  isLoopbackHost,
   parseArgs,
   requestOnce,
   statusWord,
@@ -157,6 +159,69 @@ test("a server that never answers is reported as a timeout", async () => {
   }
 });
 
+test("the timeout is one overall deadline: a server that keeps trickling bytes is still cut off and aborted", async () => {
+  let aborted = false;
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.write('{"status":');
+    // A small chunk every 10 ms resets an idle timer forever; only an overall deadline ends this.
+    const drip = setInterval(() => res.write(" "), 10);
+    res.on("close", () => {
+      aborted = true;
+      clearInterval(drip);
+    });
+  });
+  try {
+    const started = Date.now();
+    const { result } = await run(srv, { attempts: 1, timeoutMs: 200 });
+    const took = Date.now() - started;
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "timeout");
+    assert.ok(took >= 150 && took < 2000, `took ${took} ms`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(aborted, true, "the server saw the connection closed");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("requestOnce resolves with only a status and a status word, never the body", async () => {
+  const srv = await serve(json(200, { status: "ok", secret: "hunter2" }));
+  try {
+    const out = await requestOnce(new URL(srv.base), 1000);
+    assert.deepEqual(out, { status: 200, word: "ok" });
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a 404 is permanent: it is reported after one attempt and not retried", async () => {
+  const srv = await serve(json(404, { error: "not found" }));
+  try {
+    const { result, waits } = await run(srv, { attempts: 5 });
+    assert.equal(result.ok, false);
+    assert.equal(result.attempts, 1);
+    assert.match(result.reason, /^HTTP 404.*not retried$/);
+    assert.equal(srv.state.requests, 1);
+    assert.deepEqual(waits, []);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("other failures are still retried: 500, 502 and 503 use every attempt", async () => {
+  for (const status of [500, 502, 503]) {
+    const srv = await serve(json(status, { status: "unavailable" }));
+    try {
+      const { result } = await run(srv, { attempts: 3 });
+      assert.equal(result.attempts, 3, String(status));
+      assert.equal(srv.state.requests, 3, String(status));
+    } finally {
+      await srv.close();
+    }
+  }
+});
+
 test("a refused connection is a connection error, not a crash", async () => {
   const srv = await serve(json(200, { status: "ok" }));
   const base = srv.base;
@@ -193,12 +258,8 @@ test("an oversized body is cut off rather than buffered", async () => {
   try {
     const out = await requestOnce(new URL(srv.base), 1000);
     assert.equal(out.status, 200);
-    assert.ok(out.body.length <= 4096);
-    assert.equal(
-      classify(out).healthy,
-      false,
-      "a truncated body is not valid JSON, so not healthy",
-    );
+    assert.equal(out.word, "unreadable", "a truncated body is not valid JSON");
+    assert.equal(classify(out).healthy, false);
   } finally {
     await srv.close();
   }
@@ -234,6 +295,57 @@ test("buildTarget accepts https hosts and localhost over http, and builds the de
     "http://localhost:3000/api/health",
   );
   assert.equal(buildTarget("http://127.0.0.1:3000").target.hostname, "127.0.0.1");
+});
+
+test("isLoopbackHost accepts loopback names and addresses only", () => {
+  for (const host of [
+    "localhost",
+    "LOCALHOST",
+    "localhost.",
+    "127.0.0.1",
+    "127.0.0.2",
+    "127.255.255.254",
+    "[::1]",
+  ])
+    assert.equal(isLoopbackHost(host), true, host);
+  for (const host of [
+    "console.example.com",
+    "127.0.0.1.example.com",
+    "localhost.example.com",
+    "x.localhost",
+    "128.0.0.1",
+    "126.255.255.255",
+    "10.0.0.1",
+    "0.0.0.0",
+    "127.0.0.256",
+    "127.0.0",
+    "[::2]",
+    "[::]",
+    "",
+    undefined,
+    null,
+  ])
+    assert.equal(isLoopbackHost(host), false, String(host));
+});
+
+test("buildTarget allows plain http for loopback forms only", () => {
+  for (const url of [
+    "http://localhost./",
+    "http://127.0.0.2:3000",
+    "http://127.1",
+    "http://[::1]:3000",
+    "http://LocalHost",
+  ])
+    assert.ok(buildTarget(url).target, url);
+  for (const url of [
+    "http://127.0.0.1.example.com",
+    "http://localhost.example.com",
+    "http://x.localhost",
+    "http://0.0.0.0",
+    "http://192.168.1.10",
+    "http://[::ffff:8.8.8.8]",
+  ])
+    assert.match(buildTarget(url).error, /plain http/, url);
 });
 
 test("buildTarget refuses anything unsafe, without echoing the input", () => {
