@@ -183,7 +183,6 @@
     "baseline": "Count baseline {{time}}",
     "defaultShiftLength": "8-hour default",
     "safetyLimitMode": {
-      "PROPORTIONAL_50PCT": "Proportional +50%",
       "ABSOLUTE_PLUS_50": "Capacity +50"
     },
     "unknownSystem": "System count unavailable — no occupancy snapshot; the count is not saved"

@@ -87,7 +87,7 @@ All statuses: **Not implemented**. Priority: Critical = pilot cannot start witho
 
 1. **One action = one `writeEvent` call = one SQLite transaction.** The function (R: `apps/gate/src/data/writeEvent.ts`, listed in the Handbook (S)) validates the event with the IC-01 zod schema, stamps `id` (UUIDv7), `device_id`, `staff_id`, `device_time`, and delegates to Afzal's sync package (IC-02). It returns after the local commit; it never waits for the network.
 2. **No network code in the app.** If data is missing, ask Afzal to add it to the sync rules.
-3. **Stack (S):** Expo development build (not Expo Go), React Native, TypeScript, `expo-router`, `expo-camera`, `expo-secure-store`, MMKV for UI preferences, `i18next`, Sentry. No Redux. Allowed native modules: SQLite (via the sync package), camera, secure store, notifications, Bluetooth printer.
+3. **Stack (S):** Expo development build (not Expo Go), React Native, TypeScript, `expo-router`, `expo-camera`, `expo-secure-store`, MMKV for UI preferences, `i18next`, Sentry. No Redux. Allowed native modules: SQLite (via the sync package), camera, secure store, notifications, Bluetooth printer, haptics (`expo-haptics`, OQ-44; it adds to a visible confirm state, never replaces it).
 4. **Performance budgets (S):** cold start under 3 s, entry save under 100 ms, release APK under 40 MB.
 5. **UI rules (S):** buttons at least 56 dp tall, high contrast, haptic on every tap, readable in sunlight, never more than two screens from home to any action, portrait only, screen kept awake during a shift.
 6. **Corrections are events.** Never update or delete an event; a correction is a new `OVERRIDE` event referencing the original `session_id` or `event_id`.
@@ -292,7 +292,7 @@ Tariff {
 1. **Problem.** Occupancy drifts; physical counts correct it.
 2. **Behaviour.** Guard selects a zone, enters the actual number, app shows the system value and gap, writes `ZONE_COUNT`. Local notifications remind at one-third and two-thirds of the shift length.
 3. **Preconditions.** Shift open; occupancy available.
-4. **Sequence.** (1) `zone-count.tsx` (S). (2) `systemCount` from `observeOccupancy` (IC-02). (3) On submit: validate integer 0 to capacity + 50% (warn above capacity, allow with confirmation). (4) Schedule two local notifications with `expo-notifications` at shift open; cancel at close. (5) Reminder tap deep-links to the screen.
+4. **Sequence.** (1) `zone-count.tsx` (S). (2) `systemCount` from `observeOccupancy` (IC-02). (3) On submit: validate integer 0 to capacity + 50, a fixed buffer, not 50% (warn above capacity, allow with confirmation; OQ-43). (4) Schedule two local notifications with `expo-notifications` at shift open; cancel at close. (5) Reminder tap deep-links to the screen.
 5. **Files.** `app/zone-count.tsx` (S); `src/notifications/zoneReminders.ts` (R).
 6. **Contracts.** `ZONE_COUNT` payload (C.0); occupancy baseline semantics owned by Afzal (SYNC-04).
 7. **Rules.** One count per zone per reminder window preferred but not enforced; counts are events, never edits.
@@ -752,7 +752,7 @@ Contract IDs follow README. Contract details live in `packages/contracts`. Nikhi
 | IC-06 Tariff schema | Consumes | Anamika, Akanksha | Fare engine input shape. Any new model type needs a schema change first. | `T-IC06-GATE-1` |
 | IC-09 Fare function | Provides | Anamika | Pure function exported from `packages/domain`. | `T-IC09-GATE-1` |
 
-Dependencies without a code contract: printer vendor protocol (OQ item), Expo native modules (`expo-camera`, `expo-secure-store`, MMKV; `expo-battery` and `expo-file-system` are not approved yet; `expo-sqlite` was added on `feature/gate-sqlite-sync` for the SQLite OutboxStore and is PROPOSED, not yet approved — see OQ-59), and EAS build access.
+Dependencies without a code contract: printer vendor protocol (OQ item), Expo native modules (`expo-camera`, `expo-secure-store`, MMKV, `expo-sqlite` for the SQLite OutboxStore (approved, OQ-59), `expo-haptics` for confirm feedback (approved, OQ-44); `expo-battery` and `expo-file-system` are not approved yet), and EAS build access.
 
 Blocking order for Nikhil: SYNC-01 types, then CLD-02 schema, then SYNC-02 and SYNC-03 before GATE-01 can sync end to end. GATE-03 can start now because it needs only the tariff schema.
 

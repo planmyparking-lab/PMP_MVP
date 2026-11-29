@@ -183,7 +183,6 @@
     "baseline": "गिनती आधार {{time}}",
     "defaultShiftLength": "8 घंटे का डिफ़ॉल्ट",
     "safetyLimitMode": {
-      "PROPORTIONAL_50PCT": "क्षमता का अनुपात +50%",
       "ABSOLUTE_PLUS_50": "क्षमता +50"
     },
     "unknownSystem": "सिस्टम काउंट उपलब्ध नहीं — occupancy स्नैपशॉट नहीं मिला; काउंट सेव नहीं हुआ"
