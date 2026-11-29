@@ -178,10 +178,10 @@ returns table (code text, expires_at timestamptz)
 Both functions derive the actor and facility authorization from the authenticated session, never log the PIN or
 enrollment code, and leave no plaintext PIN in a table.
 
-`set_staff_pin` is implemented (OQ-74, resolved 29 Nov 2026): `supabase/migrations/0015_set_staff_pin.sql`, PBKDF2-HMAC-SHA256
+`set_staff_pin` is implemented (OQ-74, decision assumed pending review 29 Nov 2026): `supabase/migrations/0015_set_staff_pin.sql`, PBKDF2-HMAC-SHA256
 (100 000 iterations, random 16-byte salt, 32-byte key, hex-encoded) — see OQ-74 for why this algorithm over bcrypt.
-Its Gate app offline-verification counterpart is not built by this change (Nikhil). `create_enrollment_code` is not
-implemented in this change.
+Its Gate app offline-verification counterpart is not built by this change itself, but is built on pull request #87
+(Nikhil), open and under review, not yet merged. `create_enrollment_code` is not implemented in this change.
 
 ```text
 public.shift_reviews

@@ -1,4 +1,4 @@
--- 0013 (OQ-74, IC-06, CON-02): set_staff_pin() is the only path to a guard's pin_hash/pin_salt. 0010_rls.sql already
+-- 0015 (OQ-74, IC-06, CON-02): set_staff_pin() is the only path to a guard's pin_hash/pin_salt. 0010_rls.sql already
 -- revoked UPDATE on those two columns from every application role for exactly this reason ("a PIN only set ... by a
 -- security definer function such as set_staff_pin (IC-06, not written yet; OQ-58 item 8)").
 --
@@ -8,8 +8,10 @@
 --   - The Gate app verifies a PIN OFFLINE, on the phone, from a row `staff_for_device` already exposes to the
 --     enrolled device (pin_hash, pin_salt, 0010_rls.sql). Whatever scheme set_staff_pin() uses here, the Gate app
 --     must reimplement identically in JavaScript/React Native with no native dependency, which PBKDF2-HMAC-SHA256
---     is practical for and bcrypt is not (follow-up for Nikhil; not built by this migration).
---   - It matches the format supabase/seed/generate.mjs's demo data already uses as a placeholder, so demo and real
+--     is practical for and bcrypt is not (Gate app verifier: `apps/gate/src/auth/pinAuth.ts`, pull request #87,
+--     open and under review as of this migration -- not built by this migration itself).
+--   - It matches the format supabase/seed/generate.mjs's demo data: both derive the key from the salt's raw bytes
+--     (hex-decoded, not the hex string itself) and store a bare hex hash with no algorithm prefix, so demo and real
 --     data need no reconciliation.
 --   - A guard PIN is 4 to 6 digits (10,000 to 1,000,000 possible values, apps/console/src/lib/pinPolicy.ts) -- no
 --     hash work factor meaningfully slows an offline attacker who already has pin_hash and pin_salt; brute-forcing
@@ -19,6 +21,15 @@
 --     iterations is chosen for some added cost against a database compromise, bounded by what a cheap Android phone
 --     can compute in pure JavaScript without a noticeable delay on every sign-in.
 -- Both functions below are internal building blocks, never granted to any application role directly.
+--
+-- Dependency: pgcrypto must already be installed, in the `extensions` schema specifically (extensions.hmac(...),
+-- extensions.gen_random_bytes(...) below), not just the database generally. This is Supabase's own convention for
+-- where pgcrypto lives on a real hosted project (confirmed via `select extname, extnamespace::regnamespace from
+-- pg_extension`) and matches supabase/seed/generate.mjs's existing extensions.crypt/extensions.gen_salt usage.
+-- CI's plain Postgres has neither the schema nor the extension by default; scripts/test-db-ci.mjs creates both
+-- before applying migrations (`create schema if not exists extensions; create extension if not exists pgcrypto
+-- with schema extensions;`), and `postgresql-contrib-16` is installed in .github/workflows/ci.yml for the
+-- pgcrypto shared library itself.
 
 -- Pure PBKDF2-HMAC-SHA256 (RFC 8018), built from pgcrypto's hmac() since pgcrypto has no pbkdf2() of its own.
 -- bytea has no built-in bitwise XOR in Postgres (only bit/varbit do), hence the byte-by-byte helper.
