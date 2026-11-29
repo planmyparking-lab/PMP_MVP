@@ -1,8 +1,8 @@
--- pgTAP tests for migration 0013_set_staff_pin.sql (OQ-74, IC-06, CON-02). Run with `pnpm test:db`.
+-- pgTAP tests for migration 0014_set_staff_pin.sql (OQ-74, IC-06, CON-02). Run with `pnpm test:db`.
 -- PBKDF2-HMAC-SHA256 test vectors below were computed independently with Node's crypto.pbkdf2Sync (sha256), not
 -- copied from memory, to avoid asserting against a misremembered hex string.
 begin;
-select plan(24);
+select plan(26);
 
 -- pbkdf2_hmac_sha256: known-answer tests -----------------------------------------------------------------------
 select is(encode(public.pbkdf2_hmac_sha256('password', convert_to('salt', 'UTF8'), 1, 32), 'hex'),
@@ -38,13 +38,18 @@ select is((select count(*) from information_schema.column_privileges
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-00000000f001', 'owner@test.invalid'),
   ('00000000-0000-0000-0000-00000000f002', 'manager@test.invalid'),
-  ('00000000-0000-0000-0000-00000000f003', 'stranger@test.invalid');
-insert into public.organizations (id, name) values ('00000000-0000-0000-0000-00000000a000', 'Org A');
+  ('00000000-0000-0000-0000-00000000f003', 'stranger@test.invalid'),
+  ('00000000-0000-0000-0000-00000000f004', 'other-manager@test.invalid');
+insert into public.organizations (id, name) values
+  ('00000000-0000-0000-0000-00000000a000', 'Org A'),
+  ('00000000-0000-0000-0000-00000000b000', 'Org B');
 insert into public.facilities (id, org_id, name, timezone, slot_count) values
-  ('00000000-0000-0000-0000-00000000a001', '00000000-0000-0000-0000-00000000a000', 'A1', 'Asia/Kolkata', 10);
+  ('00000000-0000-0000-0000-00000000a001', '00000000-0000-0000-0000-00000000a000', 'A1', 'Asia/Kolkata', 10),
+  ('00000000-0000-0000-0000-00000000b001', '00000000-0000-0000-0000-00000000b000', 'B1', 'Asia/Kolkata', 10);
 insert into public.memberships (user_id, org_id, facility_id, role) values
   ('00000000-0000-0000-0000-00000000f001', '00000000-0000-0000-0000-00000000a000', null, 'owner'),
-  ('00000000-0000-0000-0000-00000000f002', '00000000-0000-0000-0000-00000000a000', '00000000-0000-0000-0000-00000000a001', 'manager');
+  ('00000000-0000-0000-0000-00000000f002', '00000000-0000-0000-0000-00000000a000', '00000000-0000-0000-0000-00000000a001', 'manager'),
+  ('00000000-0000-0000-0000-00000000f004', '00000000-0000-0000-0000-00000000b000', '00000000-0000-0000-0000-00000000b001', 'manager');
 insert into public.staff (id, facility_id, name, pin_hash, pin_salt) values
   ('00000000-0000-0000-0000-00000000c001', '00000000-0000-0000-0000-00000000a001', 'Guard 1', 'placeholder', 'placeholder');
 
@@ -53,6 +58,9 @@ create function pg_temp.as_manager() returns void language sql as $$
   set local role authenticated $$;
 create function pg_temp.as_stranger() returns void language sql as $$
   select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-00000000f003","role":"authenticated"}', true);
+  set local role authenticated $$;
+create function pg_temp.as_other_facility_manager() returns void language sql as $$
+  select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-00000000f004","role":"authenticated"}', true);
   set local role authenticated $$;
 
 -- PIN validation, mirroring apps/console/src/lib/pinPolicy.ts -----------------------------------------------------
@@ -63,6 +71,8 @@ select throws_ok($$select public.set_staff_pin('00000000-0000-0000-0000-00000000
   'a 3-digit PIN is rejected (too short)');
 select throws_ok($$select public.set_staff_pin('00000000-0000-0000-0000-00000000c001', '1234567')$$, '22023', null,
   'a 7-digit PIN is rejected (too long)');
+select throws_ok($$select public.set_staff_pin('00000000-0000-0000-0000-00000000c001', null)$$, '22023', null,
+  'a null PIN is rejected cleanly, not an unhandled crash deeper in the function');
 select throws_ok($$select public.set_staff_pin('00000000-0000-0000-0000-00000000c001', '1111')$$, '22023', null,
   'a PIN that repeats one digit is rejected');
 select throws_ok($$select public.set_staff_pin('00000000-0000-0000-0000-00000000c001', '1234')$$, '22023', null,
@@ -86,6 +96,10 @@ select is((select encode(public.pbkdf2_hmac_sha256('7319', decode(pin_salt, 'hex
 select pg_temp.as_stranger();
 select throws_ok($$select public.set_staff_pin('00000000-0000-0000-0000-00000000c001', '7319')$$, '42501', null,
   'a user with no membership on the facility cannot set this guard''s PIN');
+reset role;
+select pg_temp.as_other_facility_manager();
+select throws_ok($$select public.set_staff_pin('00000000-0000-0000-0000-00000000c001', '7319')$$, '42501', null,
+  'a manager of a different, real facility cannot set this guard''s PIN (not just a stranger with no membership at all)');
 reset role;
 set local role anon;
 select throws_ok($$select public.set_staff_pin('00000000-0000-0000-0000-00000000c001', '7319')$$, '42501', null,

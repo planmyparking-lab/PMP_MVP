@@ -400,8 +400,11 @@ export function generate(seed = SEED) {
         id: refId(),
         name,
         active: name !== spec.formerStaff,
+        // Bare hex, matching set_staff_pin()'s stored format exactly (supabase/migrations/0014_set_staff_pin.sql) --
+        // no algorithm/iteration prefix, since the Gate app's offline verifier (PR #87) parses this column as a
+        // plain PBKDF2-HMAC-SHA256 hex digest, not a self-describing string.
         pinSalt: salt,
-        pinHash: `pbkdf2-sha256$${PIN_ITERATIONS}$${hash}`,
+        pinHash: hash,
       };
     });
     // 0 entry guard day, 1 entry guard night, 2 cashier day, 3 cashier night

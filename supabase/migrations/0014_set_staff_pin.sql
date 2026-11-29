@@ -95,7 +95,7 @@ begin
     end if;
 
     -- Mirrors apps/console/src/lib/pinPolicy.ts exactly, so the server never trusts client-side validation alone.
-    if p_pin !~ '^[0-9]{4,6}$' then
+    if p_pin is null or p_pin !~ '^[0-9]{4,6}$' then
         raise exception 'PIN must be 4 to 6 digits' using errcode = '22023';
     end if;
     if p_pin ~ '^(.)\1+$' then
