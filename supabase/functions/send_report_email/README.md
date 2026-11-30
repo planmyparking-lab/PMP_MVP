@@ -1,6 +1,6 @@
 # send_report_email (CLD-06)
 
-Edge Function that finishes one scheduled report run. `public.run_report_job()` (migration `0016`) starts it through `pg_net`, one call per facility and period. Logic and tests are in `reportJob.mjs` and `reportJob.test.mjs` (`pnpm test:scripts`); `index.ts` is only the Deno wrapper.
+Edge Function that finishes one scheduled report run. `public.run_report_job()` (migration `0017`) starts it through `pg_net`, one call per facility and period. Logic and tests are in `reportJob.mjs` and `reportJob.test.mjs` (`pnpm test:scripts`); `index.ts` is only the Deno wrapper.
 
 **Status: not run.** The local stack has no Edge runtime, no Storage and no Resend account. The logic is tested with fakes; the wrapper, Storage, the signed links and a real email are unverified until deployed to staging.
 
@@ -18,7 +18,7 @@ Edge Function that finishes one scheduled report run. `public.run_report_job()` 
 
 1. Vault secrets `report_job_url` (this function's URL) and `report_job_key`.
 2. Recipients: `insert into report_recipients (facility_id, email, cadence) values (...)`, cadence `daily`, `weekly` or `monthly`.
-3. Enable `pg_cron` and `pg_net` (Dashboard, Database, Extensions) before applying `0016`, or the jobs are not scheduled.
+3. Enable `pg_cron` and `pg_net` (Dashboard, Database, Extensions) before applying `0017`, or the jobs are not scheduled.
 
 **Recovery and limits.** A run still `running` after 30 minutes is stale and is dispatched again; the hourly `report_retry` cron restarts failed or stale runs of the current period. Each dispatch is counted in `job_runs.attempts`; a failed run waits 10 minutes times its attempts before the next try, and after 5 attempts it is not tried again (a stale run on its last attempt is closed as `failed`, reason `attempts_exhausted`). After fixing the cause, restart a run with `update job_runs set attempts = 0 where id = '...'`. A missing function secret marks the run `failed` (`function_secret_missing`). Recipients already emailed are kept in `detail.delivered` (tags, not addresses) and are skipped on a retry.
 

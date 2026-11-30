@@ -1,4 +1,4 @@
--- pgTAP tests for migration 0016_report_scheduler.sql (CLD-06, OQ-73). Run with `pnpm test:db`.
+-- pgTAP tests for migration 0017_report_scheduler.sql (CLD-06, OQ-73). Run with `pnpm test:db`.
 -- The first part runs with no Vault secrets, so run_report_job takes its recorded-failure path. The second part supplies
 -- Vault secrets and replaces report_job_post (the one function that calls pg_net) with stand-ins, to test dispatch failure,
 -- attempts, back-off and the delivered list without a network. The real HTTP call is not exercised. The Edge Function logic is tested in

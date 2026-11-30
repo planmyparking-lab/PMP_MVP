@@ -150,11 +150,13 @@ test("the facility name is HTML-escaped in the email", () => {
 });
 
 test("a route failure is retried 3 times with backoff, then the row fails with the stage and status only", async () => {
+  // pdf and xlsx are fetched concurrently (each format's retry loop is independent), so a failure retried 3
+  // times per format is 6 fetches total, and the two formats' own [1000, 2000] backoffs interleave.
   const { deps, calls } = setup({ route: [500] });
   const result = await runReportJob(payload, deps);
   assert.equal(result.status, "failed");
-  assert.equal(calls.fetch.length, 3);
-  assert.deepEqual(calls.sleeps, [1000, 2000]);
+  assert.equal(calls.fetch.length, 6);
+  assert.deepEqual(calls.sleeps, [1000, 1000, 2000, 2000]);
   assert.deepEqual(calls.finished[0].detail, {
     reason: "route_failed",
     delivered: [],
@@ -170,9 +172,10 @@ test("a retry that succeeds is accepted", async () => {
 });
 
 test("a 401 from the route is not retried", async () => {
+  // One fetch per format (pdf and xlsx both start concurrently; neither retries a 401), not one total.
   const { deps, calls } = setup({ route: [401] });
   assert.equal((await runReportJob(payload, deps)).status, "failed");
-  assert.equal(calls.fetch.length, 1);
+  assert.equal(calls.fetch.length, 2);
 });
 
 test("a failed email marks the run failed, still counts the rest, and never records an address", async () => {

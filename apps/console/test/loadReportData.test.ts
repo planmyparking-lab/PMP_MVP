@@ -27,9 +27,14 @@ const ok =
   (data: unknown): ReportRpc =>
   async () => ({ data, error: null });
 
-describe("loadReportData (CON-08, migration 0015)", () => {
+describe("loadReportData (CON-08, migration 0016)", () => {
   it("calls report_data with the secret, facility and the period's own dates", async () => {
-    const rpc = vi.fn<ReportRpc>(ok(rows));
+    const empty = {
+      facility_name: "Demo Mall",
+      revenue: { cash_paise: 0, upi_paise: 0, pass_paise: 0 },
+      hourly: [],
+    };
+    const rpc = vi.fn<ReportRpc>(ok(empty));
     await loadReportData(params("weekly", "2026-10-28"), { rpc, secret: SECRET, now: NOW });
     expect(rpc).toHaveBeenCalledWith("report_data", {
       p_secret: SECRET,
@@ -40,7 +45,14 @@ describe("loadReportData (CON-08, migration 0015)", () => {
   });
 
   it("maps revenue by mode and sums the hours of the day across the period", async () => {
-    const data = await loadReportData(params(), { rpc: ok(rows), secret: SECRET, now: NOW });
+    // Monthly so the period (October) genuinely contains both of rows' two local_dates -- loadReportData now
+    // rejects an hourly row outside the requested period (see the dedicated test below), so this can no longer
+    // use a daily/weekly period the way an earlier version of this test did.
+    const data = await loadReportData(params("monthly", "2026-10-25"), {
+      rpc: ok(rows),
+      secret: SECRET,
+      now: NOW,
+    });
     expect(data).not.toBeNull();
     expect(data!.facilityName).toBe("Demo Mall");
     expect(data!.generatedAt).toBe("2026-10-26T01:00:00.000Z");
@@ -54,8 +66,21 @@ describe("loadReportData (CON-08, migration 0015)", () => {
     });
   });
 
+  it("rejects an hourly row whose local_date falls outside the requested period", async () => {
+    // facilities.timezone is free text, not hardcoded IST, so report_data()'s own `local_date between p_from and
+    // p_to` filter is not trusted blindly here: a row outside the daily period below must be refused, not folded
+    // silently into the total (this is the gap the local_date check closes).
+    await expect(
+      loadReportData(params("daily", "2026-10-25"), { rpc: ok(rows), secret: SECRET, now: NOW }),
+    ).rejects.toThrow("local_date is outside the requested period");
+  });
+
   it("leaves unsourced sections out, so the report says there is no data", async () => {
-    const data = await loadReportData(params(), { rpc: ok(rows), secret: SECRET, now: NOW });
+    const data = await loadReportData(params("monthly", "2026-10-25"), {
+      rpc: ok(rows),
+      secret: SECRET,
+      now: NOW,
+    });
     expect(Object.keys(data!.sections).sort()).toEqual(["peakHourHeatmap", "revenueByMode"]);
   });
 

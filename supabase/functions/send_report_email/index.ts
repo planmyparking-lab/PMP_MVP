@@ -1,6 +1,7 @@
 // CLD-06 Edge Function: thin Deno wrapper around reportJob.mjs (all the logic and its tests live there).
 // Called by public.run_report_job() through pg_net with `Authorization: Bearer <report_job_key>`.
 // NOT RUN LOCALLY: this repository's local stack has no Edge runtime, so this file is unverified. See README.md.
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
 import { parsePayload, runReportJob } from "./reportJob.mjs";
 
@@ -16,13 +17,17 @@ const need = (name: string): string => {
   return value;
 };
 
-// Constant-time comparison of two secrets.
+/**
+ * Constant-time comparison of two secrets. Both sides are hashed first so the comparison's own timing never
+ * correlates with the real secret's length, the same property apps/console/src/lib/reports/access.ts's
+ * secretMatches() already has for the report route's secret check -- that module cannot be imported here (a
+ * Deno Edge Function is a separate deployment unit from the Next.js app), so this mirrors its algorithm with
+ * Deno's node:crypto compatibility layer rather than a plain byte-length-dependent XOR loop.
+ */
 function sameSecret(a: string, b: string): boolean {
-  const x = new TextEncoder().encode(a);
-  const y = new TextEncoder().encode(b);
-  let diff = x.length ^ y.length;
-  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
-  return diff === 0;
+  const x = createHash("sha256").update(a).digest();
+  const y = createHash("sha256").update(b).digest();
+  return timingSafeEqual(x, y);
 }
 
 Deno.serve(async (req) => {
@@ -151,7 +156,16 @@ Deno.serve(async (req) => {
 
   // Rendering a PDF can take longer than pg_net waits for a reply: answer now, finish in the background.
   const work = runReportJob(body, deps);
-  if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(work);
+  if (typeof EdgeRuntime !== "undefined") {
+    EdgeRuntime.waitUntil(work);
+  } else {
+    // No background-execution primitive on this runtime: without it, the isolate could be frozen or recycled
+    // the moment this handler returns, truncating `work` mid-run with no error surfaced anywhere. Awaiting it
+    // here is the only way to guarantee it actually finishes; the job stays correct at the cost of pg_net
+    // waiting for the full run instead of getting an immediate 202 (db/0017_report_scheduler.sql already treats
+    // a slow dispatch as a stale run the hourly retry re-dispatches, so this is safe, just slower).
+    await work;
+  }
   return new Response(JSON.stringify({ accepted: true }), {
     status: 202,
     headers: { "content-type": "application/json" },

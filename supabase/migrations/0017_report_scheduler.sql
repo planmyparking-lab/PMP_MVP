@@ -1,4 +1,4 @@
--- 0016 (CLD-06, OQ-73): the database side of scheduled report email.
+-- 0017 (CLD-06, OQ-73): the database side of scheduled report email.
 --
 -- FLOW. pg_cron -> run_report_job(cadence) -> one HTTP POST per facility to the Edge Function `send_report_email`
 -- (supabase/functions/send_report_email) -> that function asks the Console report route (IC-08, CON-08) for the PDF and the
@@ -274,6 +274,6 @@ begin
     perform cron.schedule('report_retry', '15 * * * *',
       $c$ select public.run_report_job('daily', true), public.run_report_job('weekly', true), public.run_report_job('monthly', true) $c$);
   else
-    raise notice '0016: pg_cron is not available here; the report jobs were NOT scheduled';
+    raise notice '0017: pg_cron is not available here; the report jobs were NOT scheduled';
   end if;
 end $$;

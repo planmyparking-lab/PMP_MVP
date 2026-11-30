@@ -15,7 +15,7 @@ const perFacility = createRateLimiter(30, 60_000);
 
 /**
  * No user session here (the scheduler calls with the shared secret), so this uses the public anon key and the
- * SECURITY DEFINER function report_data() (0015, OQ-72), which checks the same secret itself. Without a Supabase
+ * SECURITY DEFINER function report_data() (0016, OQ-72), which checks the same secret itself. Without a Supabase
  * project or a secret the route has no loader and answers 501.
  */
 function reportLoader(secret: string | undefined) {

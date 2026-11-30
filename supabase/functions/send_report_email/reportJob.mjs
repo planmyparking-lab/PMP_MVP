@@ -177,17 +177,29 @@ export async function runReportJob(rawPayload, deps) {
       });
     }
 
+    // The pdf and xlsx fetches are fully independent (two separate requests to the report route, IC-08), and pdf
+    // rendering cold-launches a full headless Chromium per call (apps/console/src/lib/reports/pdf.ts's own
+    // comment calls Vercel cold-start time "an open risk"), so running them one after another would add that
+    // entire launch+render time to every job for no reason. The route itself still derives each format's
+    // ReportData independently -- that duplication is a deeper, route-level change, not fixed here.
     stage = "route";
     const files = {};
-    for (const format of FORMATS) files[format] = await fetchReport(deps, payload, format);
+    await Promise.all(
+      FORMATS.map(async (format) => {
+        files[format] = await fetchReport(deps, payload, format);
+      }),
+    );
 
+    // Same reasoning: the upload and the sign-url call for each format are independent of the other format.
     stage = "storage";
     const links = {};
-    for (const format of FORMATS) {
-      const path = `${payload.facilityId}/${payload.cadence}/${payload.periodStart}.${format}`;
-      await deps.storage.upload(path, files[format], CONTENT_TYPE[format]);
-      links[format] = await deps.storage.signedUrl(path, SIGNED_URL_SECONDS);
-    }
+    await Promise.all(
+      FORMATS.map(async (format) => {
+        const path = `${payload.facilityId}/${payload.cadence}/${payload.periodStart}.${format}`;
+        await deps.storage.upload(path, files[format], CONTENT_TYPE[format]);
+        links[format] = await deps.storage.signedUrl(path, SIGNED_URL_SECONDS);
+      }),
+    );
 
     stage = "email";
     const facilityName = (await deps.db.facilityName(payload.facilityId)) ?? "Parking facility";

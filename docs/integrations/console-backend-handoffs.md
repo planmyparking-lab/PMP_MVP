@@ -154,7 +154,7 @@ hourly: facility, one unambiguous hour-start value, entries, exits
 Do not derive UPI as total minus cash. The report adapter additionally needs utilisation by zone, revenue by mode,
 peak-hour heatmap, stay distribution, override counts by IC-01 reason code, shift variances and conflicts.
 
-Decided (OQ-75, resolved 29 Nov 2026): these are extensions to `public.report_data()` (`supabase/migrations/0015_report_data.sql`,
+Decided (OQ-75, resolved 29 Nov 2026): these are extensions to `public.report_data()` (`supabase/migrations/0016_report_data.sql`,
 PR #78), not separate `v_report_*` views. Revenue by mode and an hourly entries/exits array are already returned,
 read from the existing `v_daily_kpis`/`v_hourly` views (0009); the remaining sections' data already exists in tables
 built for other reasons (override counts: `events` where `type = 'OVERRIDE'`, grouped by reason code; shift
@@ -226,7 +226,7 @@ The report route (`apps/console/app/api/reports/[type]/route.ts`) is called by t
 2. the scheduler (database side) reading the views itself and passing the figures to the route; or
 3. an explicit, documented exception allowing the service-role key in the report route only.
 
-**Decided 28 Nov 2026 (OQ-72): option 1.** Migration `0015_report_data.sql` adds `report_data(p_secret, p_facility_id, p_from, p_to)`. Because the route reaches the database with the public anon key, the function checks the shared secret itself (against a stored SHA-256), not only the route. It is not yet applied or verified against a database; see OQ-72. Owners: Anamika with Akanksha and Afzal.
+**Decided 28 Nov 2026 (OQ-72): option 1.** Migration `0016_report_data.sql` adds `report_data(p_secret, p_facility_id, p_from, p_to)`. Because the route reaches the database with the public anon key, the function checks the shared secret itself (against a stored SHA-256), not only the route. It is not yet applied or verified against a database; see OQ-72. Owners: Anamika with Akanksha and Afzal.
 
 ## 7. No ingest change requested
 

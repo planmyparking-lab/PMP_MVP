@@ -13,9 +13,18 @@ export interface IdDeps {
 }
 
 const V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isUuidV7(value: unknown): value is string {
   return typeof value === "string" && V7_RE.test(value);
+}
+
+/**
+ * Any RFC 4122 UUID shape (version not checked): for ids such as a facility or conflict id, which are generated
+ * server-side (`gen_random_uuid()`, typically v4), not on-device event ids (those are isUuidV7's job).
+ */
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_RE.test(value);
 }
 
 function defaultRandom(length: number): Uint8Array {

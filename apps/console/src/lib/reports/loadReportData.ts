@@ -1,11 +1,11 @@
-import { isPaise } from "@pmp/contracts";
+import { isPaise, isUuid } from "@pmp/contracts";
 import { validateReportData } from "./model";
 import type { Paise } from "@pmp/contracts";
 import type { ReportData, ReportTable } from "./model";
 import type { ReportParams } from "./params";
 
 /**
- * CON-08: builds a ReportData from `public.report_data()` (migration 0015, OQ-72).
+ * CON-08: builds a ReportData from `public.report_data()` (migration 0016, OQ-72).
  *
  * The function checks the shared secret itself and returns only one facility's figures from the KPI views, so
  * this code needs no user session and no service-role key. It maps those figures and decides nothing about
@@ -20,8 +20,6 @@ export type ReportRpc = (
   fn: "report_data",
   args: { p_secret: string; p_facility_id: string; p_from: string; p_to: string },
 ) => Promise<{ data: unknown; error: { code?: string } | null }>;
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -38,12 +36,26 @@ function whole(value: unknown, name: string): number {
   return value;
 }
 
-/** One row per hour of the day that had traffic in the period, summed over its days. */
-function hourlyTable(hourly: unknown): ReportTable | undefined {
+/**
+ * One row per hour of the day that had traffic in the period, summed over its days.
+ *
+ * This does not just trust `report_data()`'s own `local_date between p_from and p_to` filter: `facilities.timezone`
+ * is free text, not hardcoded IST, so a facility on a different zone (or a future edit to that filter) could hand
+ * back a row for a day outside the requested period. Rejecting it here, rather than silently folding it into the
+ * total, is this file's own stated rule for anything unexpected (see the function doc comment above).
+ */
+function hourlyTable(
+  hourly: unknown,
+  period: { start: string; end: string },
+): ReportTable | undefined {
   if (!Array.isArray(hourly)) throw new RangeError("report_data.hourly must be a list");
   const byHour = new Map<number, { entries: number; exits: number }>();
   hourly.forEach((row: unknown, i) => {
     if (!isRecord(row)) throw new RangeError(`report_data.hourly[${i}] must be an object`);
+    const localDate = row.local_date;
+    if (typeof localDate !== "string" || localDate < period.start || localDate > period.end) {
+      throw new RangeError(`report_data.hourly[${i}].local_date is outside the requested period`);
+    }
     const hour = whole(row.hour, `hourly[${i}].hour`);
     if (hour > 23) throw new RangeError(`report_data.hourly[${i}].hour is not 0 to 23`);
     const slot = byHour.get(hour) ?? { entries: 0, exits: 0 };
@@ -67,7 +79,7 @@ export async function loadReportData(
   params: ReportParams,
   deps: { rpc: ReportRpc; secret: string; now?: () => Date },
 ): Promise<ReportData | null> {
-  if (!UUID.test(params.facility)) return null;
+  if (!isUuid(params.facility)) return null;
 
   const { data, error } = await deps.rpc("report_data", {
     p_secret: deps.secret,
@@ -77,7 +89,9 @@ export async function loadReportData(
   });
   // The code only: a database message can quote what was sent.
   if (error) throw new Error(`report_data failed (${error.code ?? "unknown"})`);
-  if (data === null) return null;
+  // A SQL NULL (facility not found) may come back as JS null or as undefined depending on the RPC client/transport;
+  // both mean the same thing here, so both return the 404 the route expects.
+  if (data === null || data === undefined) return null;
   if (!isRecord(data) || typeof data.facility_name !== "string") {
     throw new RangeError("report_data returned an unexpected shape");
   }
@@ -85,7 +99,7 @@ export async function loadReportData(
   const revenue = data.revenue;
   if (!isRecord(revenue)) throw new RangeError("report_data.revenue must be an object");
 
-  const peak = hourlyTable(data.hourly);
+  const peak = hourlyTable(data.hourly, params.period);
   const report: ReportData = {
     type: params.type,
     facilityName: data.facility_name,
