@@ -26,6 +26,8 @@
     "rehearse:forward": "node scripts/rehearse-forward.mjs",
     "test:db:concurrency": "node scripts/test-db-concurrency.mjs",
     "test:restore": "node --test tools/restore/restore_drill.test.mjs",
+    "test:sim": "node --test tools/sim/scenario.test.mjs tools/sim/oracle.test.mjs tools/sim/network.test.mjs",
+    "sim:run": "node tools/sim/run.mjs",
     "seed:demo": "node scripts/seed-demo.mjs",
     "check": "pnpm check:repo && pnpm check:migrations && pnpm check:secrets-inventory && pnpm test:scripts && pnpm test:pilot && pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm check:bundles console",
     "build": "pnpm -r --if-present run build"
