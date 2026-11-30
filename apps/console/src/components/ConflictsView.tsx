@@ -12,7 +12,7 @@ import {
 import type { ConflictType, SyncConflictRow } from "../lib/conflicts";
 import type { ConflictNote } from "../lib/conflictNotes";
 import type { Probe } from "../lib/data/probe";
-import { ConflictReviewDialog, DECIDE_UNAVAILABLE } from "./ConflictReviewDialog";
+import { ConflictReviewDialog } from "./ConflictReviewDialog";
 import type { ConflictReviewTarget } from "./ConflictReviewDialog";
 import {
   Banner,
@@ -23,7 +23,6 @@ import {
   PageHeader,
   StatusBadge,
   Tabs,
-  UnavailableButton,
 } from "./ui/primitives";
 
 const TYPE_DETAILS: Readonly<Record<ConflictType, { label: string; text: string }>> = {
@@ -50,9 +49,6 @@ const SEVERITY = [
   { tone: "warn", label: "Over 24 hours", text: "Also appears on the dashboard" },
   { tone: "ok", label: "Resolved", text: "A resolution time is recorded" },
 ] as const;
-
-const RESOLUTION_UNAVAILABLE =
-  "Notes need sign-in and row-level security on conflict_resolutions (0007, policies in #34).";
 
 function ageLabel(minutes: number): string {
   if (minutes < 60) return `${minutes} min`;
@@ -137,14 +133,14 @@ export function ConflictsView({
           <Banner
             tone="info"
             icon="info"
-            title={notesReason ? "Live and read-only" : "Live: notes can be added"}
+            title={notesReason ? "Live and read-only" : "Live: conflicts can be resolved"}
           >
             {`${rows.filter((r) => r.status === "OPEN").length} open of ${rows.length} recorded. `}
             {notesReason
               ? notesReason
-              : "Open Review on a conflict to read and add notes. A note never closes a conflict."}{" "}
-            Keep first, Keep second and Mark as test need the resolve_conflict function, which is
-            not built yet (OQ-49).
+              : "Open Review on a conflict to read notes, add one, or decide. A note never closes a conflict."}{" "}
+            Keep first, Keep second and Mark as test record your decision through resolve_conflict;
+            how reports count the events is still open (OQ-55).
           </Banner>
         )
       ) : (
@@ -158,7 +154,7 @@ export function ConflictsView({
           }
         >
           {rows.length > 0
-            ? "These are supplied sync_conflicts rows. Review actions stay disabled until the resolution table, atomic function, sign-in and RLS exist."
+            ? "These are supplied sync_conflicts rows. Review actions stay disabled until you are signed in with access to this facility."
             : `${reason ? `${reason} ` : ""}The sync_conflicts table exists and the row parser is ready, so no conflicts are invented.`}
         </Banner>
       )}
@@ -236,6 +232,7 @@ export function ConflictsView({
                               setTarget({
                                 id: row.id,
                                 type: row.type,
+                                status: row.status,
                                 typeLabel: TYPE_DETAILS[row.type].label,
                                 typeText: TYPE_DETAILS[row.type].text,
                                 eventCount: row.event_ids.length,
@@ -264,7 +261,6 @@ export function ConflictsView({
                   ? [
                       "Console sign-in and facility-scoped RLS",
                       "A server query that selects sync_conflicts rows",
-                      "The resolve_conflict function for actions",
                     ]
                   : undefined
               }
@@ -282,23 +278,14 @@ export function ConflictsView({
           <Card title={current.label} subtitle="What this conflict means">
             <p style={{ marginBottom: 12 }}>{current.text}</p>
             <div className="small muted" style={{ marginBottom: 8 }}>
-              Allowed actions for this type
+              Allowed actions for this type (choose them in Review)
             </div>
             <div className="row">
-              {allowedConflictActions(type).map((action) =>
-                action === "ADD_NOTE" && connected && !notesReason ? (
-                  <StatusBadge key={action} tone="ok">
-                    Add note: open Review
-                  </StatusBadge>
-                ) : (
-                  <UnavailableButton
-                    key={action}
-                    reason={action === "ADD_NOTE" ? RESOLUTION_UNAVAILABLE : DECIDE_UNAVAILABLE}
-                  >
-                    {CONFLICT_ACTION_LABELS[action]}
-                  </UnavailableButton>
-                ),
-              )}
+              {allowedConflictActions(type).map((action) => (
+                <StatusBadge key={action} tone="info">
+                  {CONFLICT_ACTION_LABELS[action]}
+                </StatusBadge>
+              ))}
             </div>
             {type === "CLOCK_SKEW" && (
               <div style={{ marginTop: 12 }}>

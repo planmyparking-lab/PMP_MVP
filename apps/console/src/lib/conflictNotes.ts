@@ -1,54 +1,77 @@
 import { z } from "zod";
 import { maskNote } from "./activity";
+import { CONFLICT_ACTIONS } from "./conflicts";
 
 /**
- * CON-07 "Add note". A note is one append-only `conflict_resolutions` row with action ADD_NOTE (0007; insert policy in
- * #34). It never changes the conflict's status: which actions close a conflict is OQ-49, and closing must happen in
- * the atomic `resolve_conflict` function, which does not exist yet. Keep first, Keep second, Mark as test entry and
- * Acknowledge therefore stay disabled.
+ * CON-07 notes and decisions. Both go through `resolve_conflict` (0013, OQ-49), the only write path to
+ * `conflict_resolutions` (the direct-insert policy was dropped). ADD_NOTE leaves the conflict open; Keep first, Keep
+ * second, Mark as test entry and Acknowledge close it, once, together with recording the decision.
  */
 export const MAX_CONFLICT_NOTE_LENGTH = 500;
 
-// Same "blank" rule as the 0007 check constraint: JavaScript trim() whitespace, including the Unicode spaces.
-export const ConflictNoteInput = z.object({
-  conflict_id: z.uuid(),
-  note: z
-    .string()
-    .trim()
-    .min(1, "Write a note first.")
-    .max(MAX_CONFLICT_NOTE_LENGTH, `Keep the note under ${MAX_CONFLICT_NOTE_LENGTH} characters.`),
-});
-export type ConflictNoteInput = z.infer<typeof ConflictNoteInput>;
+/**
+ * One decision or note for resolve_conflict(). A note is required for ADD_NOTE and optional for the closing actions
+ * (a blank one is sent as null). The facility never appears here: it comes from the session.
+ */
+export const ConflictDecisionInput = z
+  .object({
+    conflict_id: z.uuid(),
+    action: z.enum(CONFLICT_ACTIONS),
+    note: z
+      .string()
+      .trim()
+      .max(MAX_CONFLICT_NOTE_LENGTH, `Keep the note under ${MAX_CONFLICT_NOTE_LENGTH} characters.`),
+  })
+  .superRefine((v, ctx) => {
+    if (v.action === "ADD_NOTE" && v.note === "") {
+      ctx.addIssue({ code: "custom", path: ["note"], message: "Write a note first." });
+    }
+  });
+export type ConflictDecisionInput = z.infer<typeof ConflictDecisionInput>;
 
-export type NoteCheck = { ok: true; input: ConflictNoteInput } | { ok: false; error: string };
+export type DecisionCheck =
+  | {
+      ok: true;
+      input: { conflict_id: string; action: ConflictDecisionInput["action"]; note: string | null };
+    }
+  | { ok: false; error: string };
 
-export function checkConflictNote(raw: unknown): NoteCheck {
-  const parsed = ConflictNoteInput.safeParse(raw);
-  if (parsed.success) return { ok: true, input: parsed.data };
+export function checkConflictDecision(raw: unknown): DecisionCheck {
+  const parsed = ConflictDecisionInput.safeParse(raw);
+  if (parsed.success) {
+    const { conflict_id, action, note } = parsed.data;
+    return { ok: true, input: { conflict_id, action, note: note === "" ? null : note } };
+  }
   const issue = parsed.error.issues[0];
   return {
     ok: false,
     error:
       issue?.path[0] === "note"
         ? issue.message
-        : "That conflict could not be read. Reload the page and try again.",
+        : "That conflict or action could not be read. Reload the page and try again.",
   };
 }
 
-/** User-facing text for a failed insert. Never echoes the database message. */
-export function noteInsertError(code: string | null | undefined): string {
+/** User-facing text when resolve_conflict() refuses. Never echoes the database message. */
+export function resolveConflictError(code: string | null | undefined): string {
   switch (code) {
+    case "28000":
+      return "Your session has ended. Sign in again.";
     case "42501":
-      return "Your account cannot add notes yet (row-level security is not deployed).";
-    case "PGRST205":
-    case "42P01":
-      return "Notes are not available yet: the conflict_resolutions table is not deployed.";
+      return "Only an owner or manager of this facility can resolve conflicts.";
+    case "P0002":
+      return "This conflict no longer exists. Reload the page.";
+    case "55000":
+      return "Another owner or manager has already resolved this conflict. Reload the page.";
+    case "22023":
+      return "That action is not allowed for this kind of conflict.";
     case "23514":
       return "Write a note first.";
-    case "23503":
-      return "This conflict no longer exists. Reload the page.";
+    case "PGRST202":
+    case "42883":
+      return "Resolving conflicts is not available yet: resolve_conflict is not deployed in this database.";
     default:
-      return "The note could not be saved. Try again in a moment.";
+      return "Nothing was saved. Try again in a moment.";
   }
 }
 

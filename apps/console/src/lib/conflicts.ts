@@ -106,3 +106,8 @@ const CLOCK_SKEW_ACTIONS = ["ADD_NOTE", "ACKNOWLEDGE"] as const satisfies readon
 export function allowedConflictActions(type: ConflictType): readonly ConflictAction[] {
   return type === "CLOCK_SKEW" ? CLOCK_SKEW_ACTIONS : RESOLUTION_ACTIONS;
 }
+
+/** Actions that close a conflict. ADD_NOTE never does (OQ-49). */
+export function isClosingAction(action: ConflictAction): boolean {
+  return action !== "ADD_NOTE";
+}
