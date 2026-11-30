@@ -9,6 +9,13 @@
 //   5. finish the job_runs row.
 // Only reasons, counts and stage names are written to job_runs and the log: never an email address, a link, a secret or a
 // message text from a service.
+//
+// TWO RACES, both guarded: (a) a crash between a successful send and the final finish() write must not lose that
+// delivery -- recordDelivery() persists each one right after it happens, not only in finish()'s summary, so a retry
+// never re-emails someone already sent to even if this invocation never reaches its own finish(); (b) an older,
+// still-running attempt must not act, or write, after a retry has already started a newer one for the same run --
+// the attempt number is checked against the row's current value before doing anything, and finish()'s own UPDATE is
+// conditioned on that same attempt number so a late write from a superseded attempt cannot overwrite a newer one.
 
 export const SIGNED_URL_SECONDS = 7 * 24 * 60 * 60; // exactly 7 days (sheet CLD-06)
 export const FETCH_ATTEMPTS = 3;
@@ -102,7 +109,8 @@ export async function recipientTag(jobRunId, email) {
  * deps = {
  *   config: { consoleUrl, routeSecret, resendKey, mailFrom },
  *   fetch, sleep,
- *   db: { getRun(id), facilityName(id), recipients(facilityId, cadence), finish(id, status, detail) },
+ *   db: { getRun(id), facilityName(id), recipients(facilityId, cadence), recordDelivery(id, tag),
+ *         finish(id, status, detail, expectedAttempt) },
  *   storage: { upload(path, bytes, contentType), signedUrl(path, seconds) },
  *   log(line)
  * }
@@ -114,13 +122,17 @@ export async function runReportJob(rawPayload, deps) {
 
   const run = await deps.db.getRun(payload.jobRunId);
   // A call for a row that does not exist, or is not running, or names another facility or period, does nothing:
-  // this is what stops a forged or repeated call from sending anything.
+  // this is what stops a forged or repeated call from sending anything. The attempt check additionally stops a
+  // dispatch that arrives late, after a retry has already moved the row to a newer attempt (run_report_job
+  // increments attempts on every dispatch, including a retry) -- this call is for an attempt that is no longer
+  // the current one, so it must not touch anything a newer attempt might already be doing.
   if (
     !run ||
     run.status !== "running" ||
     run.facility_id !== payload.facilityId ||
     run.period_start !== payload.periodStart ||
-    run.job !== `${payload.cadence}_report`
+    run.job !== `${payload.cadence}_report` ||
+    run.attempts !== payload.attempt
   ) {
     return { status: "ignored" };
   }
@@ -131,8 +143,9 @@ export async function runReportJob(rawPayload, deps) {
   );
 
   const finish = async (status, detail) => {
+    let outcome;
     try {
-      await deps.db.finish(payload.jobRunId, status, detail);
+      outcome = await deps.db.finish(payload.jobRunId, status, detail, payload.attempt);
     } catch {
       // The row stays 'running'; run_report_job treats it as stale and tries again. Say so in the log.
       deps.log({
@@ -142,6 +155,19 @@ export async function runReportJob(rawPayload, deps) {
         status,
       });
       return { status: "finish_failed" };
+    }
+    // A newer attempt already superseded this one between the start-of-run check above and this write (the
+    // race the attempt guard above cannot catch by itself, since it only looks once, at the start): the
+    // conditional UPDATE (id AND attempts = payload.attempt) touched no row, so this attempt's result must not
+    // overwrite whatever the newer attempt is doing or has already recorded.
+    if (outcome?.updated === false) {
+      deps.log({
+        event: "report.finish_superseded",
+        job: run.job,
+        facility: payload.facilityId,
+        attempt: payload.attempt,
+      });
+      return { status: "superseded" };
     }
     deps.log({
       event: "report.job",
@@ -229,6 +255,19 @@ export async function runReportJob(rawPayload, deps) {
         if (res.ok) {
           sent++;
           delivered.add(tags.get(email));
+          // Persisted now, not only in the final finish() write: if the isolate dies right after this send (the
+          // exact case the stale-run recovery exists for), a retry must still know this recipient was already
+          // emailed. A failure to persist is logged, not thrown -- the email is already sent either way, and
+          // refusing to continue the loop over a bookkeeping write would make things worse, not safer.
+          try {
+            await deps.db.recordDelivery(payload.jobRunId, tags.get(email));
+          } catch {
+            deps.log({
+              event: "report.record_delivery_failed",
+              job: run.job,
+              facility: payload.facilityId,
+            });
+          }
         } else failed++;
       } catch {
         failed++;

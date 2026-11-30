@@ -125,6 +125,24 @@ end;
 $$;
 revoke all on function public.report_job_post(text, text, jsonb) from public, anon, authenticated;
 
+-- Appends one delivered-recipient tag to job_runs.detail->'delivered' atomically: the append happens inside the
+-- UPDATE's own expression, not as a read in the Edge Function followed by a separate write, so two calls for the
+-- same run (a slow send racing a retry) cannot drop one another's tag between a read and a write.
+create function public.report_job_record_delivery(p_job_run_id uuid, p_tag text) returns void
+language sql
+set search_path = pg_catalog, public, pg_temp
+as $$
+  update public.job_runs
+  set detail = jsonb_set(
+    coalesce(detail, '{}'::jsonb),
+    '{delivered}',
+    (select coalesce(jsonb_agg(distinct tag), '[]'::jsonb)
+     from jsonb_array_elements_text(coalesce(detail -> 'delivered', '[]'::jsonb) || to_jsonb(p_tag)) as tag)
+  )
+  where id = p_job_run_id;
+$$;
+revoke all on function public.report_job_record_delivery(uuid, text) from public, anon, authenticated;
+
 -- Starts one cadence's run for every facility. Returns how many facilities were dispatched. With p_retry_only it starts
 -- nothing new: it only restarts failed or stale runs of the current period (the hourly report_retry job).
 create function public.run_report_job(p_cadence text, p_retry_only boolean default false) returns integer

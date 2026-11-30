@@ -4,7 +4,7 @@
 -- attempts, back-off and the delivered list without a network. The real HTTP call is not exercised. The Edge Function logic is tested in
 -- supabase/functions/send_report_email/reportJob.test.mjs. The transaction is rolled back.
 begin;
-select plan(44);
+select plan(48);
 
 insert into public.organizations (id, name) values ('00000000-0000-0000-0000-00000000000f', 'Org');
 insert into public.facilities (id, org_id, name, timezone, slot_count) values
@@ -33,6 +33,10 @@ select is(has_function_privilege('anon', 'public.report_job_post(text, text, jso
   'anon cannot call the dispatch function');
 select is(has_function_privilege('authenticated', 'public.report_run_retryable(text, timestamptz, timestamptz, integer)', 'EXECUTE'),
   false, 'authenticated cannot call the retry rule');
+select is(has_function_privilege('anon', 'public.report_job_record_delivery(uuid, text)', 'EXECUTE'), false,
+  'anon cannot record a delivery');
+select is(has_function_privilege('authenticated', 'public.report_job_record_delivery(uuid, text)', 'EXECUTE'), false,
+  'authenticated cannot record a delivery');
 
 -- constraints
 select throws_ok($$ insert into public.report_recipients (facility_id, email, cadence)
@@ -148,6 +152,19 @@ update public.job_runs set status = 'failed', finished_at = now() - interval '1 
 select public.run_report_job('daily', true);
 select is((select detail -> 'delivered' from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
   '["abc123"]'::jsonb, 'the delivered list is kept when the retry pass restarts a run');
+
+-- report_job_record_delivery() appends a tag atomically (the Edge Function calls this once per successful send,
+-- not only in its final summary write) and never duplicates a tag a concurrent or retried call already added.
+select public.report_job_record_delivery(
+  (select id from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  'def456');
+select is((select detail -> 'delivered' from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  '["abc123", "def456"]'::jsonb, 'a new tag is appended to the existing list');
+select public.report_job_record_delivery(
+  (select id from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  'abc123');
+select is((select detail -> 'delivered' from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
+  '["abc123", "def456"]'::jsonb, 'recording the same tag again does not duplicate it');
 
 -- Attempts are limited: after 5, a stale run is closed as failed (visible) and is never started again.
 update public.job_runs set status = 'running', attempts = 5, started_at = now() - interval '31 minutes'

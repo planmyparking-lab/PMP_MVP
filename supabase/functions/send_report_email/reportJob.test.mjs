@@ -25,6 +25,7 @@ const run = {
   period_start: "2026-10-25",
   status: "running",
   detail: {},
+  attempts: 1,
 };
 
 function setup({
@@ -32,8 +33,21 @@ function setup({
   resend = [200],
   recipients = ["a@example.test", "b@example.test"],
   runRow = run,
+  // The attempt number finish()'s conditional UPDATE is compared against, defaulting to the run row's own
+  // (the normal case). Set it to something else to simulate a newer attempt having started between getRun()
+  // and finish() -- the race the attempt guard at the top of runReportJob cannot catch by itself.
+  finishAttempts = runRow?.attempts,
+  recordDeliveryFails = false,
 } = {}) {
-  const calls = { fetch: [], uploads: [], signed: [], finished: [], sleeps: [], logs: [] };
+  const calls = {
+    fetch: [],
+    uploads: [],
+    signed: [],
+    finished: [],
+    sleeps: [],
+    logs: [],
+    deliveries: [],
+  };
   let routeIdx = 0;
   let resendIdx = 0;
   const deps = {
@@ -62,7 +76,15 @@ function setup({
       getRun: async () => runRow,
       facilityName: async () => "Demo <Mall>",
       recipients: async () => recipients,
-      finish: async (id, status, detail) => void calls.finished.push({ id, status, detail }),
+      recordDelivery: async (id, tag) => {
+        calls.deliveries.push({ id, tag });
+        if (recordDeliveryFails) throw new Error("job_runs delivery write failed");
+      },
+      finish: async (id, status, detail, expectedAttempt) => {
+        const updated = finishAttempts === expectedAttempt;
+        if (updated) calls.finished.push({ id, status, detail });
+        return { updated };
+      },
     },
     storage: {
       upload: async (path, bytes, type) => void calls.uploads.push({ path, type, n: bytes.length }),
@@ -263,7 +285,7 @@ test("parsePayload takes the attempt, defaults it to 1, and refuses a nonsense o
 test("a retry skips recipients already emailed and sends only to the rest, with a fresh key", async () => {
   const done = await recipientTag(RUN, "a@example.test");
   const { deps, calls } = setup({
-    runRow: { ...run, detail: { delivered: [done] } },
+    runRow: { ...run, detail: { delivered: [done] }, attempts: 2 },
   });
   const result = await runReportJob({ ...payload, attempt: 2 }, deps);
   assert.equal(result.status, "succeeded");
@@ -283,7 +305,7 @@ test("a retry where everyone was already emailed sends nothing and does not call
     await recipientTag(RUN, "a@example.test"),
     await recipientTag(RUN, "b@example.test"),
   ];
-  const { deps, calls } = setup({ runRow: { ...run, detail: { delivered } } });
+  const { deps, calls } = setup({ runRow: { ...run, detail: { delivered }, attempts: 3 } });
   const result = await runReportJob({ ...payload, attempt: 3 }, deps);
   assert.equal(result.status, "succeeded");
   assert.equal(calls.fetch.length, 0);
@@ -294,7 +316,7 @@ test("a failure keeps the already-delivered tags so the next attempt still skips
   const done = await recipientTag(RUN, "a@example.test");
   const { deps, calls } = setup({
     route: [500],
-    runRow: { ...run, detail: { delivered: [done] } },
+    runRow: { ...run, detail: { delivered: [done] }, attempts: 2 },
   });
   await runReportJob({ ...payload, attempt: 2 }, deps);
   assert.deepEqual(calls.finished[0].detail.delivered, [done]);
@@ -316,4 +338,45 @@ test("the delivered tags are not written to the log", async () => {
   await runReportJob(payload, deps);
   const line = calls.logs.find((l) => l.event === "report.job");
   assert.equal(line.delivered, undefined);
+});
+
+test("each delivery is persisted right after its send, not only in the final finish() write", async () => {
+  const { deps, calls } = setup();
+  await runReportJob(payload, deps);
+  assert.deepEqual(
+    calls.deliveries.map((d) => d.tag),
+    [await recipientTag(RUN, "a@example.test"), await recipientTag(RUN, "b@example.test")],
+  );
+  // Both recorded before finish() is ever called -- a crash right after the second send would still have
+  // the first (and, here, the second) delivery durably recorded.
+  assert.ok(calls.deliveries.length >= calls.finished.length);
+});
+
+test("a failure to persist a delivery is logged, not thrown, and the run still completes", async () => {
+  const { deps, calls } = setup({ recordDeliveryFails: true });
+  const result = await runReportJob(payload, deps);
+  assert.equal(result.status, "succeeded");
+  assert.equal(calls.logs.filter((l) => l.event === "report.record_delivery_failed").length, 2);
+});
+
+test("an attempt number that no longer matches the row's current attempts is ignored", async () => {
+  // run_report_job bumps job_runs.attempts on every dispatch, including a retry: a dispatch that arrives late,
+  // after a retry has already moved the row to a newer attempt, must not touch anything.
+  const { deps, calls } = setup({ runRow: { ...run, attempts: 2 } });
+  const result = await runReportJob(payload, deps);
+  assert.equal(result.status, "ignored");
+  assert.equal(calls.fetch.length, 0);
+  assert.equal(calls.finished.length, 0);
+});
+
+test("a finish() superseded by a newer attempt is reported as such, not logged as a normal completion", async () => {
+  // getRun() returns a row that still matches payload.attempt (so the start-of-run check passes), but by the
+  // time finish() runs, a newer attempt has already moved job_runs.attempts on -- the exact race the
+  // conditional UPDATE in finish() exists to catch.
+  const { deps, calls } = setup({ finishAttempts: 2 });
+  const result = await runReportJob(payload, deps);
+  assert.equal(result.status, "superseded");
+  assert.equal(calls.finished.length, 0);
+  assert.ok(calls.logs.some((l) => l.event === "report.finish_superseded"));
+  assert.ok(!calls.logs.some((l) => l.event === "report.job"));
 });

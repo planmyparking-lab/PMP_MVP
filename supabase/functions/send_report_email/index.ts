@@ -106,7 +106,7 @@ Deno.serve(async (req) => {
       async getRun(id: string) {
         const { data, error } = await supabase
           .from("job_runs")
-          .select("id, job, facility_id, period_start, status, detail")
+          .select("id, job, facility_id, period_start, status, detail, attempts")
           .eq("id", id)
           .maybeSingle();
         if (error) throw new Error("job_runs read failed");
@@ -129,12 +129,34 @@ Deno.serve(async (req) => {
         if (error) throw new Error("report_recipients read failed");
         return (data ?? []).map((r: { email: string }) => r.email);
       },
-      async finish(id: string, status: string, detail: Record<string, unknown>) {
-        const { error } = await supabase
+      // Persisted the moment a send succeeds (not only in the final finish() write), via one atomic UPDATE: a
+      // read-then-write here could race with a concurrent call and lose another tag between the read and the
+      // write, which appending inside the UPDATE itself cannot.
+      async recordDelivery(id: string, tag: string) {
+        const { error } = await supabase.rpc("report_job_record_delivery", {
+          p_job_run_id: id,
+          p_tag: tag,
+        });
+        if (error) throw new Error("job_runs delivery write failed");
+      },
+      // Conditioned on the row still being at `expectedAttempt`: a retry increments job_runs.attempts before
+      // dispatching, so if a newer attempt has already started, this UPDATE matches no row rather than
+      // overwriting whatever that newer attempt is doing or has already recorded. `{ updated: false }` tells the
+      // caller its result must not be treated as having taken effect.
+      async finish(
+        id: string,
+        status: string,
+        detail: Record<string, unknown>,
+        expectedAttempt: number,
+      ) {
+        const { data, error } = await supabase
           .from("job_runs")
           .update({ status, detail, finished_at: new Date().toISOString() })
-          .eq("id", id);
+          .eq("id", id)
+          .eq("attempts", expectedAttempt)
+          .select("id");
         if (error) throw new Error("job_runs write failed");
+        return { updated: (data?.length ?? 0) > 0 };
       },
     },
     storage: {
