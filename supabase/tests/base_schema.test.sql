@@ -1,7 +1,7 @@
 -- pgTAP tests for migrations 0001 and 0002 (CLD-02). Run with `pnpm test:db` or `npx supabase@2.122.0 test db` (Docker).
 -- Fixtures are inserted as the superuser; the transaction is rolled back at the end.
 begin;
-select plan(53);
+select plan(61);
 
 -- Tables exist
 select has_table('organizations', 'public');
@@ -231,6 +231,27 @@ select results_eq(
   $$select count(*)::int from public.enrollment_codes$$, array[0],
   'authenticated role sees no enrollment codes');
 reset role;
+
+-- SYNC-03 cursor column (migration 0018_sync_config_cursors.sql): every config table a device pulls by cursor
+-- carries updated_at, bumped by a trigger on every update using clock_timestamp() (not now(), which is fixed for
+-- this whole test transaction and would make the before/after comparison below meaningless).
+select col_type_is('public', 'facilities', 'updated_at', 'timestamp with time zone', 'facilities.updated_at is timestamptz');
+select col_type_is('public', 'zones', 'updated_at', 'timestamp with time zone', 'zones.updated_at is timestamptz');
+select col_type_is('public', 'tariffs', 'updated_at', 'timestamp with time zone', 'tariffs.updated_at is timestamptz');
+select col_type_is('public', 'passes', 'updated_at', 'timestamp with time zone', 'passes.updated_at is timestamptz');
+select col_type_is('public', 'staff', 'updated_at', 'timestamp with time zone', 'staff.updated_at is timestamptz');
+
+select lives_ok(
+  $$update public.facilities set slot_count = slot_count + 1
+    where id = '00000000-0000-0000-0000-0000000000a2'$$,
+  'updating a config row succeeds');
+select ok(
+  (select updated_at > created_at from public.facilities where id = '00000000-0000-0000-0000-0000000000a2'),
+  'updated_at moved forward on update, past the row''s own created_at, inside the same test transaction');
+
+-- staff_for_device (IC-06) exposes the same cursor column, so a device's staff pull can use it too (OQ-76: the
+-- view's own "where active" filter is unchanged here, tracked separately).
+select has_column('public', 'staff_for_device', 'updated_at', 'staff_for_device exposes updated_at');
 
 select * from finish();
 rollback;

@@ -68,8 +68,8 @@ select is_empty(
 select is_empty(
   $$select policyname from pg_policies where schemaname = 'public' and not ('authenticated' = any (roles))$$,
   'every policy is scoped to the authenticated role only');
-select columns_are('public', 'staff_for_device', array['id', 'name', 'pin_hash', 'pin_salt', 'active'],
-  'IC-06: staff_for_device exposes exactly id, name, pin_hash, pin_salt, active');
+select columns_are('public', 'staff_for_device', array['id', 'name', 'pin_hash', 'pin_salt', 'active', 'updated_at'],
+  'IC-06: staff_for_device exposes exactly id, name, pin_hash, pin_salt, active, updated_at (SYNC-03 cursor)');
 select col_type_is('public', 'device_heartbeats', 'received_at', 'timestamp with time zone',
   'device_heartbeats.received_at is timestamptz');
 
