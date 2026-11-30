@@ -1,18 +1,50 @@
-# Simulation harness (SYNC-07)
+# Simulation harness (SYNC-07) — Partial
 
 Owner: Afzal (Member 01). Implements `docs/team/member-01-afzal.md`'s SYNC-07 section for tests **T-SYNC-07-\***.
 Drives two virtual gate devices through a seeded, 300-vehicle, compressed-6-hour scenario against a real
-`ingest_events()` call, then compares the resulting database state to an independent oracle.
+`ingest_events()` call, then compares the resulting database state to an independent oracle. **Delivered as
+Partial, intentionally** (Akanksha's review): three acceptance items are not covered at all — see "Acceptance
+gaps" below before treating a green run as satisfying SYNC-07's full definition of done.
 
 ## Status: runs locally; the real target it is meant for does not exist
 
-| Part                                                                              | State                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `scenario.ts`/`oracle.ts`/`network.ts` (pure logic)                               | **Tested.** `node --test tools/sim/{scenario,oracle,network,db}.test.mjs`, 24 cases, no Docker needed.                                                                                                                                                                                                                                                                                     |
-| `run.ts` against the **local** Supabase Postgres container                        | **Run and passing**, repeatedly, at the full 300-vehicle scenario, on three different seeds (20261130, 7, 999999), rerun after each of two rounds of review (see "What changed in review" below and the "Runs so far" table). Reports for those runs are not committed (run artifacts, see `.gitignore`); rerun to reproduce.                                                              |
-| `run.ts` against a **staging Supabase project** (what the spec actually asks for) | **Not run. No staging project exists** (CLD-01) — the same gap `tools/load/README.md` documents for the load test. Everything below is therefore verified against the local stack only, never a hosted one. **This limitation stands as written here**; it is not closed by anything in this PR.                                                                                           |
-| The end-to-end variant (real `GATE-01`/`GATE-02` flows on real devices)           | **Not run.** Neither app exists in a form this harness can drive; this is the "package-level variant" the spec allows to run before them. **This limitation stands as written here** too.                                                                                                                                                                                                  |
-| Network chaos via Toxiproxy                                                       | **Not used — the spec's own named fallback.** This harness calls `ingest_events()` directly against Postgres, never over HTTP, so there is nothing for a proxy to sit in front of. `network.mjs` instead models the one part of "the network" that changes what the conflict detector sees: a device buffering its own events during an outage and sending them as one batch on reconnect. |
+| Part                                                                                       | State                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scenario.ts`/`oracle.ts`/`network.ts` (pure logic)                                        | **Tested.** `node --test tools/sim/{scenario,oracle,network,db,report}.test.mjs`, 25 cases, no Docker needed.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `run.ts` against the **local** Supabase Postgres container                                 | **Run and passing**, repeatedly, at the full 300-vehicle scenario, on three different seeds (20261130, 7, 999999), rerun after each of two rounds of review (see "What changed in review" below and the "Runs so far" table). Reports for those runs are not committed (run artifacts, see `.gitignore`); rerun to reproduce.                                                                                                                                                                                             |
+| `run.ts` against a **staging Supabase project** (what the spec actually asks for)          | **Not run. No staging project exists** (CLD-01) — the same gap `tools/load/README.md` documents for the load test. Everything below is therefore verified against the local stack only, never a hosted one. **This limitation stands as written here**; it is not closed by anything in this PR.                                                                                                                                                                                                                          |
+| The end-to-end variant (real `GATE-01`/`GATE-02` flows on real devices)                    | **Not run.** Neither app exists in a form this harness can drive; this is the "package-level variant" the spec allows to run before them. **This limitation stands as written here** too.                                                                                                                                                                                                                                                                                                                                 |
+| Network chaos via Toxiproxy                                                                | **Not used — the spec's own named fallback.** This harness calls `ingest_events()` directly against Postgres, never over HTTP, so there is nothing for a proxy to sit in front of. `network.mjs` instead models the one part of "the network" that changes what the conflict detector sees: a device buffering its own events during an outage and sending them as one batch on reconnect. Every report's JSON names this explicitly (`networkLayerCovered: false`), not only in this README's prose (Akanksha's review). |
+| Six-checkpoint zone counts (spec assertion 5: "zone counts equal oracle at 6 checkpoints") | **Not implemented at all.** This run never computes or compares per-zone occupancy at any point in the virtual timeline — see "Acceptance gaps" below. Intentionally deferred, not an oversight; named explicitly here and in each report's `acceptanceGaps` field so it is never mistaken for covered.                                                                                                                                                                                                                   |
+| Seeded-sync-bug detection, end to end (spec's own T-SYNC-07-* test list)                   | **Partially covered.** `oracle.test.mjs`'s T-SYNC-07-N1 case proves the _comparison itself_ catches a missing conflict; no run here deliberately breaks the real sync pipeline (a bad trigger, a skipped check) and confirms this harness's own `run.mjs` reports FAILED against it end to end. See "Acceptance gaps" below.                                                                                                                                                                                              |
+
+## Acceptance gaps (Akanksha's review, 30 Nov 2026)
+
+SYNC-07's own definition of done lists more than this harness checks. A passing `run.mjs` (9/9 assertions) is real
+evidence for what it does assert — correctness of event counts, open sessions, and the four injected conflicts —
+but does **not** mean every SYNC-07 acceptance criterion is met. These three are intentionally deferred, not
+silently dropped:
+
+1. **Six-checkpoint zone counts.** The spec's own assertion list (step 4.5) includes "zone counts equal oracle at 6
+   checkpoints." This harness never computes a per-zone occupancy figure at all, at any point in the run. A real
+   implementation would need `oracle.mjs` to track zone assignment and occupancy over the virtual timeline (reusing
+   `packages/sync-rules`'s already-tested `occupancy.ts` as the independent model it is built to be, per SYNC-04),
+   `run.mjs` to compute the same from the real database (likely via `v_zone_now` or the raw `open_sessions`/`events`
+   rows) at 6 points spread across the run, and a new assertion comparing them. Not attempted here: a materially
+   larger piece of work than a review-feedback fix, and a decision about _when_ in the virtual timeline the 6
+   checkpoints should fall is itself open.
+2. **Seeded-sync-bug detection, end to end.** The spec names this as one of the harness's own self-tests
+   (`T-SYNC-07-*`: "detection of an intentionally broken sync"). `oracle.test.mjs`'s T-SYNC-07-N1 case demonstrates
+   that the _comparison_ `run.mjs` performs would catch a missing conflict — but nothing here deliberately
+   introduces a real bug into the sync pipeline this harness actually drives (for example, a temporarily disabled
+   conflict-detector trigger) and confirms `run.mjs` itself exits non-zero against it. The N1 case is evidence the
+   mechanism works; it is not the end-to-end demonstration the spec asks for.
+3. **The `network_layer_covered` report flag** (spec edge case 11) is now implemented (`report.mjs`'s
+   `networkLayerCovered` field, always `false` here) — this one is **resolved**, listed for completeness since it
+   was asked about together with the two above.
+
+Every report this harness writes carries an `acceptanceGaps` array (JSON) naming gaps 1 and 2 explicitly, so a
+reader of a report file alone — not just this README — sees them without having to already know to look here.
 
 ## Why a .mjs file, not .ts as the spec names it
 
@@ -83,7 +115,7 @@ how this harness reaches the database, not something a test addition closes.
    types or which one resolved were wrong, would have passed. `run.mjs` now canonicalizes both sides to
    `type:key:status` triples (the oracle's `key` is the same value the database calls `dedupe_key`) and compares
    the exact sets.
-5. **The Docker-free unit tests were not in CI**: `tools/sim/{scenario,oracle,network,db}.test.mjs` are now in
+5. **The Docker-free unit tests were not in CI**: `tools/sim/{scenario,oracle,network,db,report}.test.mjs` are now in
    `pnpm test:scripts`, so they run on every PR via `pnpm check`. `run.mjs` itself still needs Docker and the local
    Supabase stack, which CI's regular per-PR jobs do not provide, so it stays out of `pnpm check` — the spec's own
    "definition of done" says this harness runs in a manual CI job, not the regular one.
@@ -106,10 +138,10 @@ artifact, not source), and exits non-zero if anything failed.
 ## Tests that exist
 
 ```text
-node --test tools/sim/scenario.test.mjs tools/sim/oracle.test.mjs tools/sim/network.test.mjs tools/sim/db.test.mjs
+node --test tools/sim/scenario.test.mjs tools/sim/oracle.test.mjs tools/sim/network.test.mjs tools/sim/db.test.mjs tools/sim/report.test.mjs
 ```
 
-24 cases, no Docker needed: scenario determinism given the SAME seed and now, including that a different `nowMs`
+25 cases, no Docker needed: scenario determinism given the SAME seed and now, including that a different `nowMs`
 changes only the clock-skew injection's own timestamp and nothing else (T-SYNC-07-U1), the shape of each injection,
 the oracle against hand-made scenarios including the clean case, duplicate exit, orphan exit auto-resolution, clock
 skew and the schema-version rejection (T-SYNC-07-U2), a demonstration that the harness's own comparison actually

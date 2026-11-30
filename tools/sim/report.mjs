@@ -17,9 +17,36 @@ export function writeReport({ seed, assertions, startedAt, finishedAt, notCovere
   const jsonPath = join(REPORTS_DIR, `${base}.json`);
   const textPath = join(REPORTS_DIR, `${base}.txt`);
 
+  // network_layer_covered: the spec's own named field (member-01-afzal.md, SYNC-07 edge case 11: "Toxiproxy not
+  // installable -> fall back to an in-process fake transport and record that the network layer was not covered"),
+  // not left as README prose alone -- a machine reading this report can tell, without parsing text, that this run
+  // never exercised a real network boundary (see network.mjs's own header comment for why).
+  // acceptance_gaps: acceptance criteria this harness does not check at all, named explicitly rather than only
+  // documented in README.md, so a reader of just this JSON (not the prose) still sees what "passed" does not cover.
+  const networkLayerCovered = false;
+  const acceptanceGaps = [
+    "six-checkpoint zone counts: this run never computes or compares per-zone occupancy at any checkpoint",
+    "seeded-sync-bug detection end-to-end: oracle.test.mjs proves the comparison itself catches a missing " +
+      "conflict (T-SYNC-07-N1), but no run here deliberately breaks the real sync pipeline and confirms this " +
+      "harness reports FAILED against it",
+  ];
+
   writeFileSync(
     jsonPath,
-    JSON.stringify({ seed, startedAt, finishedAt, passed, assertions, notCovered }, null, 2) + "\n",
+    JSON.stringify(
+      {
+        seed,
+        startedAt,
+        finishedAt,
+        passed,
+        assertions,
+        notCovered,
+        networkLayerCovered,
+        acceptanceGaps,
+      },
+      null,
+      2,
+    ) + "\n",
   );
 
   const lines = [
@@ -27,6 +54,7 @@ export function writeReport({ seed, assertions, startedAt, finishedAt, notCovere
     `Started:  ${startedAt}`,
     `Finished: ${finishedAt}`,
     `Result:   ${passed ? "PASSED" : "FAILED"}`,
+    `network_layer_covered: ${networkLayerCovered}`,
     "",
     ...assertions.map(
       (a) => `  [${a.pass ? "ok" : "FAIL"}] ${a.name}${a.pass ? "" : ` -- ${a.detail}`}`,
@@ -34,6 +62,9 @@ export function writeReport({ seed, assertions, startedAt, finishedAt, notCovere
     "",
     "Not covered by this run:",
     ...notCovered.map((n) => `  - ${n}`),
+    "",
+    "Acceptance criteria this harness does not check at all (see README.md's Status table):",
+    ...acceptanceGaps.map((g) => `  - ${g}`),
     "",
   ];
   writeFileSync(textPath, lines.join("\n"));
