@@ -5,7 +5,7 @@
 -- NOT covered (blocked): job_runs, audit_log, enroll_device, and the IC-09 contract test against Afzal's sender.
 -- Principals are simulated with request.jwt.claims plus SET ROLE; fixtures are inserted as the superuser.
 begin;
-select plan(114);
+select plan(115);
 
 -- Helper that runs one DML statement as the current role and returns the affected row count. Errors propagate.
 create function public.t_count(stmt text) returns bigint language plpgsql as $$
@@ -173,8 +173,11 @@ select is((select count(*) from public.zones), 2::bigint, 'device reads both zon
 select is((select count(*) from public.zones where facility_id = '00000000-0000-0000-0000-000000000a02'), 0::bigint,
   'T-CLD-03-N2: device cannot read another facility');
 select is((select count(*) from public.staff), 0::bigint, 'device cannot read the staff base table');
-select is((select count(*) from public.staff_for_device), 1::bigint,
-  'device reads only active staff of its facility through staff_for_device');
+select is((select count(*) from public.staff_for_device), 2::bigint,
+  'device reads every staff row of its facility through staff_for_device, active and inactive alike (OQ-76: a '
+  'deactivated row must still arrive, with active = false, not disappear)');
+select is((select active from public.staff_for_device where id = '00000000-0000-0000-0000-000000000c02'), false,
+  'the inactive guard row arrives with active = false rather than being hidden');
 select is((select count(*) from public.devices), 0::bigint, 'device cannot read devices');
 select is((select count(*) from public.enrollment_codes), 0::bigint, 'device cannot read enrollment codes');
 select is((select count(*) from public.events), 0::bigint, 'device reads no events (fail closed, sync design pending)');

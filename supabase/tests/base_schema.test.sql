@@ -249,8 +249,8 @@ select ok(
   (select updated_at > created_at from public.facilities where id = '00000000-0000-0000-0000-0000000000a2'),
   'updated_at moved forward on update, past the row''s own created_at, inside the same test transaction');
 
--- staff_for_device (IC-06) exposes the same cursor column, so a device's staff pull can use it too (OQ-76: the
--- view's own "where active" filter is unchanged here, tracked separately).
+-- staff_for_device (IC-06) exposes the same cursor column, so a device's staff pull can use it too; its own
+-- "where active" filter is dropped in this same migration (OQ-76, resolved), tested in rls_policies.test.sql.
 select has_column('public', 'staff_for_device', 'updated_at', 'staff_for_device exposes updated_at');
 
 select * from finish();

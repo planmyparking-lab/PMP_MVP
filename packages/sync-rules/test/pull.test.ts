@@ -145,15 +145,21 @@ describe("syncConfig", () => {
 });
 
 describe("getConfig", () => {
-  it("is NOT_YET_SYNCED before any sync, distinct from an empty but synced table", async () => {
+  it("is NOT_YET_SYNCED before any sync", async () => {
     const store = new MemoryStore();
     expect(await getConfig(store, "facilities")).toEqual({ kind: "NOT_YET_SYNCED" });
-    await store.upsert("facilities", []);
-    // upsert with zero rows never runs in practice (syncConfig only calls it when parsed.value.length > 0), so
-    // simulate "synced, nothing there" the way a real store would after a sync that found zero rows: set the
-    // cursor fencepost tests already cover separately, and give rows() its own entry directly here.
-    store.rowsByTable.facilities = [];
+  });
+
+  it("an initially empty table is READY (not NOT_YET_SYNCED) after its first sync finds zero rows", async () => {
+    // syncConfig must call store.upsert() even for a zero-row batch (that call is the only thing that tells a
+    // store "this table has been synced"), or an initially empty table could never leave NOT_YET_SYNCED -- the
+    // exact bug a review on this PR found and this test pins down going forward.
+    const store = new MemoryStore();
+    const outcome = await syncConfig(new FakeTransport({ facilities: [] }), store);
+    expect(outcome).toMatchObject({ kind: "SYNCED", tables: { facilities: 0 } });
     expect(await getConfig(store, "facilities")).toEqual({ kind: "READY", rows: [] });
+    // The cursor itself is a different thing and stays unset: there is no "zero-row cursor" to advance to.
+    expect(await store.getCursor("facilities")).toBeUndefined();
   });
 
   it("returns the stored rows once synced", async () => {

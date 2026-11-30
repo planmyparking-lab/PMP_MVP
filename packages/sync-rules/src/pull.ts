@@ -21,7 +21,11 @@ export interface PullTransport {
 
 export interface ConfigStore {
   /** Insert-or-update every row by id; a pull never deletes a local row (SYNC-03's own rule: deactivation flags,
-   * not hard deletes), so this is the only local write this module ever asks for on a config table. */
+   * not hard deletes), so this is the only local write this module ever asks for on a config table. Called on
+   * EVERY sync, including one that pulled zero rows for this table (an empty array does nothing to the rows
+   * themselves) -- a store that never hears from upsert() at all for a table has no way to tell "never synced"
+   * apart from "synced, happens to be empty" (an initially empty table would otherwise fail
+   * getConfig()'s NOT_YET_SYNCED/READY-empty distinction forever, since its cursor would never be set either). */
   upsert(table: ConfigTable, rows: unknown[]): Promise<void>;
   /** Full replace, used only for open_sessions, which has no cursor and is always pulled whole. */
   replaceOpenSessions(rows: OpenSessionConfigRow[]): Promise<void>;
@@ -57,8 +61,12 @@ export async function syncConfig(
       const raw = await transport.pullConfig(table, cursor);
       const parsed = CONFIG_PARSERS[table](raw);
       if (!parsed.ok) return { kind: "INVALID_ROWS", table, issues: parsed.issues };
+      // upsert() always runs, even for zero rows: that is what tells the store this table has been synced at
+      // least once (see upsert()'s own doc). The cursor itself only advances when there is a new row to advance
+      // it to -- there is no such thing as a "zero-row cursor", and re-setting it to the same value on every
+      // empty sync would be pointless work, never a correctness issue either way.
+      await store.upsert(table, parsed.value);
       if (parsed.value.length > 0) {
-        await store.upsert(table, parsed.value);
         await store.setCursor(table, nextCursor(parsed.value as { updated_at: string }[])!);
       }
       tables[table] = parsed.value.length;

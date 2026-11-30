@@ -48,8 +48,8 @@ export const PassRow = z.object({
 export type PassRow = z.infer<typeof PassRow>;
 
 // staff_for_device (IC-06), never the base staff table: pin_hash/pin_salt are opaque to this package, read only by
-// the gate app's pinAuth. `active` can still be true for a row that has not changed, so a cursor pull by itself
-// cannot learn of a deactivation this package does not already know about (OQ-76, not fixed here).
+// the gate app's pinAuth. A deactivation updates the row's own updated_at (migration 0018's trigger), so a later
+// cursor pull sees it with active: false (OQ-76, resolved) -- pinAuth already fails closed on that field.
 export const StaffRow = z.object({
   id: z.string(),
   name: z.string(),

@@ -46,16 +46,17 @@ create index passes_updated_at_idx on public.passes (facility_id, updated_at);
 create index staff_updated_at_idx on public.staff (facility_id, updated_at);
 
 -- staff_for_device (0010_rls.sql, IC-06) needs updated_at too, so a device's staff pull can use the same cursor as
--- the other config tables; purely additive (one more selected column, same WHERE clause, same privileges) and owned
--- jointly with Akanksha like the rest of this file (CLAUDE.md). The view's `where s.active` still hides a
--- deactivated row entirely rather than returning it with active = false, which is a real gap for SYNC-03's own rule
--- ("deleted config rows arrive as deactivation flags, not hard deletes") -- not fixed here (OQ-76): changing what a
--- security-sensitive view returns is a decision for whoever owns IC-06's access rules, not something to fold into a
--- cursor-column migration.
+-- the other config tables, and needs to stop hiding a deactivated row (OQ-76, resolved by Akanksha's review on this
+-- PR): the view used to filter `where s.active`, so a device never saw a staff row once it was deactivated --
+-- it simply stopped appearing, instead of arriving with active = false, which is the one signal a cursor-based
+-- pull has to ever learn a guard was deactivated (SYNC-03's own rule: "deleted config rows arrive as deactivation
+-- flags, not hard deletes"). The gate app's own pinAuth already fails closed on `!record.active` (apps/gate/src/
+-- auth/pinAuth.ts), so dropping the filter here is the only change needed; nothing on the reading side assumed
+-- every row it got back was active.
 create or replace view public.staff_for_device with (security_invoker = false) as
   select s.id, s.name, s.pin_hash, s.pin_salt, s.active, s.updated_at
   from public.staff s
-  where s.active and s.facility_id = (select public.device_facility());
+  where s.facility_id = (select public.device_facility());
 -- CREATE OR REPLACE VIEW keeps the view's existing grants (same name, same owner), so authenticated's existing
 -- "grant select" from 0010_rls.sql still applies; revoked and re-granted explicitly anyway so this file is correct
 -- to read on its own, without depending on that implicit carry-over being understood by a future reader.
