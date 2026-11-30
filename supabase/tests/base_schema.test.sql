@@ -1,7 +1,7 @@
 -- pgTAP tests for migrations 0001 and 0002 (CLD-02). Run with `pnpm test:db` or `npx supabase@2.122.0 test db` (Docker).
 -- Fixtures are inserted as the superuser; the transaction is rolled back at the end.
 begin;
-select plan(61);
+select plan(62);
 
 -- Tables exist
 select has_table('organizations', 'public');
@@ -248,6 +248,17 @@ select lives_ok(
 select ok(
   (select updated_at > created_at from public.facilities where id = '00000000-0000-0000-0000-0000000000a2'),
   'updated_at moved forward on update, past the row''s own created_at, inside the same test transaction');
+
+-- The trigger covers insert too, not only update (Akanksha's review: an earlier draft reasoned "insert already
+-- gets now() from the column default", which is exactly the frozen-transaction-time bug clock_timestamp() exists
+-- to avoid -- a freshly inserted row's created_at and updated_at both default from now() unless the trigger
+-- overrides updated_at with clock_timestamp(), so the same updated_at > created_at check proves the insert case.
+insert into public.organizations (id, name) values ('00000000-0000-0000-0000-00000000ff0f', 'Insert Test Org');
+insert into public.facilities (id, org_id, name, timezone, slot_count)
+  values ('00000000-0000-0000-0000-00000000ff02', '00000000-0000-0000-0000-00000000ff0f', 'Insert Test', 'Asia/Kolkata', 10);
+select ok(
+  (select updated_at > created_at from public.facilities where id = '00000000-0000-0000-0000-00000000ff02'),
+  'a freshly inserted row also gets clock_timestamp(), not the frozen transaction-start now() the column default would give it');
 
 -- staff_for_device (IC-06) exposes the same cursor column, so a device's staff pull can use it too; its own
 -- "where active" filter is dropped in this same migration (OQ-76, resolved), tested in rls_policies.test.sql.

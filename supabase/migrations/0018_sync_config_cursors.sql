@@ -2,8 +2,12 @@
 --
 -- WHY. member-01-afzal.md's SYNC-03 spec says "Config rows carry updated_at; phone applies in order" so a pull can
 -- fetch only what changed since the last sync instead of the whole table every time. None of facilities, zones,
--- tariffs, passes or staff had that column: this adds it, with a trigger that sets it on every update (insert
--- already gets "now" from the column default, so a freshly inserted row needs no separate stamp).
+-- tariffs, passes or staff had that column: this adds it, with a trigger that stamps it with clock_timestamp() on
+-- every insert AND update. An earlier draft of this migration ran the trigger on update only, reasoning that an
+-- insert "already gets now() from the column default" -- which is exactly the bug clock_timestamp() exists to
+-- avoid (Akanksha's review on #96): now() is fixed for the whole transaction, so a long-running transaction that
+-- does other work before finally inserting a config row would stamp it with the transaction's START time, not the
+-- real moment of insertion, breaking the same ordering guarantee the update case was already fixed for.
 --
 -- WHAT THIS DOES NOT DO. It does not implement soft-deletes (SYNC-03's "deleted config rows arrive as deactivation
 -- flags, not hard deletes" is a rule for how a row is CHANGED, not a new column; staff already has active, and a
@@ -33,7 +37,7 @@ begin
   foreach t in array array['facilities', 'zones', 'tariffs', 'passes', 'staff'] loop
     execute format('alter table public.%I add column updated_at timestamptz not null default now()', t);
     execute format(
-      'create trigger %I before update on public.%I for each row execute function public.set_updated_at()',
+      'create trigger %I before insert or update on public.%I for each row execute function public.set_updated_at()',
       t || '_set_updated_at', t);
   end loop;
 end;

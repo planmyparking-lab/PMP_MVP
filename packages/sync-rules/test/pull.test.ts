@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  CONFIG_TABLES,
   CURSOR_SAFETY_MARGIN_MS,
   getConfig,
   stableCursor,
   syncConfig,
   type ConfigCursor,
+  type ConfigPage,
   type ConfigReader,
   type ConfigStore,
   type ConfigTable,
@@ -14,6 +14,11 @@ import {
 } from "../src";
 
 const FAC = "018f0000-0000-7000-8000-000000000001";
+// Fixtures use dates no later than 2026-10-02, deep enough in the past relative to this default server clock that
+// they are always "stable" (older than CURSOR_SAFETY_MARGIN_MS) without any test needing to think about the margin
+// -- tests that care about the margin itself pass their own serverNowMs (see the "stableCursor" and "late commit"
+// blocks).
+const DEFAULT_SERVER_NOW_MS = Date.parse("2026-10-05T00:00:00.000Z");
 
 function facilityRow(updatedAt: string, id = FAC) {
   return {
@@ -38,24 +43,56 @@ const session: OpenSessionConfigRow = {
   entry_time: "2026-10-01T00:00:00.000Z",
 };
 
-/** Hands back `byTable[table]` once per call, defaulting to []; `pullOpenSessions` returns `sessions`. Records
- * every call's (table, cursor) pair so a test can assert what was actually asked for and in what order. */
+/** Serves each table's configured rows as ONE page on the first call, then an empty page on every call after --
+ * syncConfig's own pagination loop (page until empty) requires that second, terminating call, so a fixed one-shot
+ * answer (the pre-pagination behaviour) would make every table's pull loop forever. Records every call's (table,
+ * cursor) pair so a test can assert what was actually asked for and in what order. `serverNowMs` defaults far
+ * enough past the 2026-10 fixtures that they read as stable without a test having to think about the margin. */
 class FakeTransport implements PullTransport {
   calls: { table: ConfigTable; cursor: ConfigCursor | undefined }[] = [];
+  private served = new Set<ConfigTable>();
   constructor(
     private byTable: Partial<Record<ConfigTable, unknown[]>> = {},
     private sessions: unknown[] = [],
     private failTable?: ConfigTable,
+    private serverNowMs: number = DEFAULT_SERVER_NOW_MS,
   ) {}
 
-  async pullConfig(table: ConfigTable, cursor: ConfigCursor | undefined): Promise<unknown[]> {
+  async pullConfig(table: ConfigTable, cursor: ConfigCursor | undefined): Promise<ConfigPage> {
     this.calls.push({ table, cursor });
     if (table === this.failTable) throw new Error("transport failed");
-    return this.byTable[table] ?? [];
+    if (this.served.has(table)) return { rows: [], serverNowMs: this.serverNowMs };
+    this.served.add(table);
+    return { rows: this.byTable[table] ?? [], serverNowMs: this.serverNowMs };
   }
 
   async pullOpenSessions(): Promise<unknown[]> {
     return this.sessions;
+  }
+}
+
+/** Serves a fixed sequence of pages for ONE table (every other table empty), one per call, then empty forever --
+ * the shape a real page-limited transport has. Dedicated to the pagination tests so FakeTransport above can stay
+ * simple for everything else. */
+class PagingTransport implements PullTransport {
+  calls: (ConfigCursor | undefined)[] = [];
+  private index = 0;
+  constructor(
+    private table: ConfigTable,
+    private pages: unknown[][],
+    private serverNowMs: number = DEFAULT_SERVER_NOW_MS,
+  ) {}
+
+  async pullConfig(table: ConfigTable, cursor: ConfigCursor | undefined): Promise<ConfigPage> {
+    if (table !== this.table) return { rows: [], serverNowMs: this.serverNowMs };
+    this.calls.push(cursor);
+    const rows = this.pages[this.index] ?? [];
+    this.index += 1;
+    return { rows, serverNowMs: this.serverNowMs };
+  }
+
+  async pullOpenSessions(): Promise<unknown[]> {
+    return [];
   }
 }
 
@@ -81,11 +118,9 @@ class MemoryStore implements ConfigStore, ConfigReader {
   }
 }
 
-// Fixtures below use dates in 2026-10, deep enough in the past relative to any real clock this suite runs under
-// that they are always "stable" (older than CURSOR_SAFETY_MARGIN_MS) without needing an explicit `now` override --
-// tests that care about the margin itself pass one explicitly (see the "stableCursor" and "late commit" blocks).
-
 describe("stableCursor", () => {
+  // Its own clock, exactly 60s past the row fixtures below (unrelated to DEFAULT_SERVER_NOW_MS, which only needs
+  // to be generously past the OTHER fixtures used lower in this file, not exactly 60s past anything).
   const NOW = Date.parse("2026-10-01T00:01:00.000Z");
 
   it("returns undefined for an empty batch", () => {
@@ -129,8 +164,17 @@ describe("syncConfig", () => {
       tables: { facilities: 1, zones: 0, tariffs: 0, passes: 0, staff: 0 },
       openSessions: 1,
     });
-    expect(transport.calls.map((c) => c.table)).toEqual(CONFIG_TABLES);
-    expect(transport.calls.every((c) => c.cursor === undefined)).toBe(true);
+    // facilities gets two calls (its one page of data, then the empty page that ends its own pagination loop);
+    // every other table is already empty on its first call, so one call each ends theirs immediately.
+    expect(transport.calls.map((c) => c.table)).toEqual([
+      "facilities",
+      "facilities",
+      "zones",
+      "tariffs",
+      "passes",
+      "staff",
+    ]);
+    expect(transport.calls[0]!.cursor).toBeUndefined();
     expect(store.cursors.facilities).toEqual({ updatedAt: "2026-10-01T00:00:00.000Z", id: FAC });
     expect(store.sessions).toEqual([session]);
   });
@@ -186,21 +230,85 @@ describe("syncConfig", () => {
     // could ever commit with an EARLIER timestamp still pending -- so it is stored locally (the device still sees
     // it this sync) but the cursor stays behind it, and the next sync asks for it again rather than skipping past
     // it, in case an older, slower transaction is still about to commit.
-    const now = Date.parse("2026-10-01T00:01:00.000Z");
+    const serverNow = Date.parse("2026-10-01T00:01:00.000Z");
     const rows = [facilityRow("2026-10-01T00:00:58.000Z", "a")]; // 2s old, inside the 5s default margin
     const store = new MemoryStore();
-    const outcome = await syncConfig(new FakeTransport({ facilities: rows }), store, {
-      now: () => now,
-    });
+    const outcome = await syncConfig(
+      new FakeTransport({ facilities: rows }, [], undefined, serverNow),
+      store,
+    );
     expect(outcome).toMatchObject({ kind: "SYNCED", tables: { facilities: 1 } });
     expect(store.rowsByTable.facilities).toEqual(rows); // applied locally regardless
     expect(store.cursors.facilities).toBeUndefined(); // but not yet trusted as a cursor boundary
-    // A later sync (past the margin) asks again from the same (absent) cursor and re-applies the same row --
-    // harmless, since upsert is idempotent by id.
-    const laterTransport = new FakeTransport({ facilities: rows });
-    await syncConfig(laterTransport, store, { now: () => now + CURSOR_SAFETY_MARGIN_MS + 1 });
+    // A later sync (past the margin, per the SERVER's clock) asks again from the same (absent) cursor and
+    // re-applies the same row -- harmless, since upsert is idempotent by id.
+    const laterTransport = new FakeTransport(
+      { facilities: rows },
+      [],
+      undefined,
+      serverNow + CURSOR_SAFETY_MARGIN_MS + 1,
+    );
+    await syncConfig(laterTransport, store);
     expect(laterTransport.calls[0]!.cursor).toBeUndefined();
     expect(store.cursors.facilities).toEqual({ updatedAt: rows[0]!.updated_at, id: "a" });
+  });
+
+  it("a phone clock running ahead of the server cannot advance the cursor prematurely", async () => {
+    // Akanksha's review: stableCursor must be judged against the SERVER's clock, never the caller's own -- a
+    // phone whose clock is minutes ahead must not be able to make a row look "old enough" when the server (whose
+    // clock actually stamped updated_at) would not yet agree. syncConfig never reads Date.now() itself; the only
+    // clock it ever sees is transport.pullConfig's own serverNowMs, so there is no local clock left to run ahead.
+    const serverNow = Date.parse("2026-10-01T00:01:00.000Z");
+    const rows = [facilityRow("2026-10-01T00:00:58.000Z", "a")]; // 2s old by the SERVER's own clock
+    const store = new MemoryStore();
+    // A real device's Date.now() might read 10 minutes ahead of this (a plausible clock drift on a cheap phone),
+    // but syncConfig has no way to observe that: it only ever uses what the transport reports as serverNowMs
+    // (here, the honest, unskewed server time), so the row is correctly judged not-yet-stable regardless of what
+    // the phone's own clock says -- there is simply no local-clock parameter left for a skewed phone to poison.
+    await syncConfig(new FakeTransport({ facilities: rows }, [], undefined, serverNow), store);
+    expect(store.cursors.facilities).toBeUndefined();
+  });
+
+  it("pages a table until the transport returns an empty page, applying every page", async () => {
+    // Akanksha's review: a table larger than one page must not be marked fully synced after only the first page.
+    const page1 = [
+      facilityRow("2026-10-01T00:00:00.000Z", "a"),
+      facilityRow("2026-10-01T00:00:01.000Z", "b"),
+    ];
+    const page2 = [facilityRow("2026-10-01T00:00:02.000Z", "c")];
+    const transport = new PagingTransport("facilities", [page1, page2, []]);
+    const store = new MemoryStore();
+    const outcome = await syncConfig(transport, store);
+    expect(outcome).toMatchObject({ kind: "SYNCED", tables: { facilities: 3 } });
+    expect(store.rowsByTable.facilities).toEqual([...page1, ...page2]);
+    expect(store.cursors.facilities).toEqual({ updatedAt: "2026-10-01T00:00:02.000Z", id: "c" });
+    // Three calls: page1, page2, then the empty page that signals "no more".
+    expect(transport.calls).toEqual([
+      undefined,
+      { updatedAt: "2026-10-01T00:00:01.000Z", id: "b" },
+      { updatedAt: "2026-10-01T00:00:02.000Z", id: "c" },
+    ]);
+  });
+
+  it("an invalid second page still keeps the first page's rows, and reports the table without advancing past page 1", async () => {
+    const page1 = [facilityRow("2026-10-01T00:00:00.000Z", "a")];
+    const transport = new PagingTransport("facilities", [page1, [{ not: "a facility" }]]);
+    const store = new MemoryStore();
+    const outcome = await syncConfig(transport, store);
+    expect(outcome).toMatchObject({ kind: "INVALID_ROWS", table: "facilities" });
+    expect(store.rowsByTable.facilities).toEqual(page1); // page 1 was already applied before page 2 failed
+    expect(store.cursors.facilities).toBeUndefined(); // cursor never advanced into the invalid page
+  });
+
+  it("a transport that never returns an empty page fails loudly instead of looping forever", async () => {
+    const transport = new PagingTransport(
+      "facilities",
+      Array.from({ length: 10_001 }, (_, i) => [
+        facilityRow(`2026-10-01T00:00:${String(i % 60).padStart(2, "0")}.000Z`, `r${i}`),
+      ]),
+    );
+    const outcome = await syncConfig(transport, new MemoryStore());
+    expect(outcome.kind).toBe("FAILED");
   });
 
   it("an invalid row stops at that table and reports which one, without touching later tables", async () => {

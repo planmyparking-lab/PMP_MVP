@@ -40,9 +40,17 @@ timestamp is stamped when its own statement runs, not when its transaction commi
 transaction can still commit after a faster, later one the cursor already advanced past, and the margin re-asks
 for that window rather than trusting it is never still in flight (idempotent upsert makes the harmless re-fetch
 free); this bounds the risk to transactions longer than the margin, it does not eliminate it the way a
-commit-ordered sequence column would — a heavier schema change, out of scope here. A version gate (`isSyncBlocked`)
-wraps `@pmp/contracts`'s `isSupported`. `open_sessions` has no update path (a session is inserted on `ENTRY`,
-deleted on its matching `EXIT` — 0005's trigger), so it is pulled in full per facility rather than cursored.
+commit-ordered sequence column would — a heavier schema change, out of scope here. The margin is judged against
+the SERVER's own clock (`ConfigPage.serverNowMs`, returned with every pull — the same pattern `ingest_events()`'s
+own `server_time` field already uses), never the device's: a phone clock running ahead of the server could
+otherwise make a row look older than it really is and advance the cursor prematurely (Akanksha's review on #96).
+`syncConfig()` also pages each table until a call returns zero rows, not just once, so a table larger than one
+page cannot be marked synced after only its first page (the same review). `0018_sync_config_cursors.sql`'s trigger
+fires on insert as well as update (an earlier draft reasoned a fresh row "already gets now() from the column
+default", which is exactly the frozen-transaction-time bug clock_timestamp() exists to avoid — caught in the same
+review). A version gate (`isSyncBlocked`) wraps `@pmp/contracts`'s `isSupported`. `open_sessions` has no update
+path (a session is inserted on `ENTRY`, deleted on its matching `EXIT` — 0005's trigger), so it is pulled in full
+per facility rather than cursored.
 
 ## What would change this decision
 

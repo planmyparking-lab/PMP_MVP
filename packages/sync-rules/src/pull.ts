@@ -21,6 +21,20 @@ export interface ConfigCursor {
   id: string;
 }
 
+/** One page of `pullConfig`: the transport is free to cap how many rows it returns in a single call (a real
+ * PostgREST-backed implementation would, by default; nothing in this module assumes or hardcodes that limit --
+ * syncConfig keeps calling pullConfig, advancing `cursor`, until a call returns zero rows, which is the only
+ * signal that unambiguously means "no more rows past this cursor" regardless of what the page size was). */
+export interface ConfigPage {
+  rows: unknown[];
+  /** The SERVER's own clock reading (ms since epoch) as of this call -- mirroring ingest_events()'s own
+   * `server_time` field in its response, the established pattern in this codebase for exactly this problem. Never
+   * the caller's own clock: a phone's clock can run ahead of the server's, and stableCursor()'s margin is only
+   * meaningful measured against the same clock that stamped updated_at in the first place (Akanksha's review on
+   * #96). */
+  serverNowMs: number;
+}
+
 /** Rows of `table` for the device's own facility (RLS -- 0010_rls.sql -- is what actually enforces that; nothing
  * here passes a facility id) whose (updated_at, id) tuple sorts strictly after `cursor`'s (or every row when cursor
  * is undefined: the first sync) -- `updated_at > cursor.updatedAt OR (updated_at = cursor.updatedAt AND id >
@@ -29,7 +43,7 @@ export interface ConfigCursor {
  * see syncConfig's own comment on why the cursor this module stores deliberately lags behind the newest row it
  * has actually applied -- and never needs deduplicating here: ConfigStore.upsert() is idempotent by id. */
 export interface PullTransport {
-  pullConfig(table: ConfigTable, cursor: ConfigCursor | undefined): Promise<unknown[]>;
+  pullConfig(table: ConfigTable, cursor: ConfigCursor | undefined): Promise<ConfigPage>;
   /** The full, current open_sessions set for the device's own facility. No cursor: see schema.ts's OpenSessionConfigRow
    * comment for why this table cannot be cursored. */
   pullOpenSessions(): Promise<unknown[]>;
@@ -41,7 +55,9 @@ export interface ConfigStore {
    * EVERY sync, including one that pulled zero rows for this table (an empty array does nothing to the rows
    * themselves) -- a store that never hears from upsert() at all for a table has no way to tell "never synced"
    * apart from "synced, happens to be empty" (an initially empty table would otherwise fail
-   * getConfig()'s NOT_YET_SYNCED/READY-empty distinction forever, since its cursor would never be set either). */
+   * getConfig()'s NOT_YET_SYNCED/READY-empty distinction forever, since its cursor would never be set either).
+   * Called once per PAGE (not once per whole table), so a table spanning several pages still has its earlier
+   * pages' rows durably stored even if a later page turns out invalid. */
   upsert(table: ConfigTable, rows: unknown[]): Promise<void>;
   /** Full replace, used only for open_sessions, which has no cursor and is always pulled whole. */
   replaceOpenSessions(rows: OpenSessionConfigRow[]): Promise<void>;
@@ -55,8 +71,8 @@ export type SyncOutcome =
   | { kind: "FAILED"; error: unknown };
 
 /** How long a config-table transaction is assumed to stay open at most, before its row is guaranteed visible to a
- * later reader. A clock_timestamp() value is stamped when the row's own UPDATE statement runs, not when its
- * transaction commits, so a slow transaction (started, and so timestamped, before a faster concurrent one) can
+ * later reader. A clock_timestamp() value is stamped when the row's own INSERT or UPDATE statement runs, not when
+ * its transaction commits, so a slow transaction (started, and so timestamped, before a faster concurrent one) can
  * still commit AFTER a pull has already advanced its cursor past that faster transaction's own, later, timestamp
  * -- the slow one's row would then sort before a cursor that has already moved past it, and `updated_at > cursor`
  * would skip it forever (Akanksha's review on #96: "a transaction that commits after the cursor has advanced can
@@ -66,22 +82,28 @@ export type SyncOutcome =
  * never expected to approach. */
 export const CURSOR_SAFETY_MARGIN_MS = 5000;
 
+/** More pages than any config table should ever need in one sync (at even 100 rows/page, 10,000 pages is a
+ * million rows). A transport bug that never returns an empty page (an off-by-one in its own cursor comparison,
+ * say) would otherwise spin this loop forever instead of failing loudly. */
+export const MAX_PAGES_PER_TABLE = 10_000;
+
 /**
- * The cursor to STORE after a batch is not simply the last row's own (updated_at, id): a row more recent than
- * `nowMs - CURSOR_SAFETY_MARGIN_MS` is not yet "stable" (a slightly-earlier-timestamped sibling transaction might
- * still be open and commit after this pull already ran), so the stored cursor only advances up to the last row
- * that IS old enough to trust. Every row this sync pulled is still applied locally regardless (see syncConfig) --
- * only the boundary used to decide what to ask for NEXT time stays conservative, and a row left behind the
+ * The cursor to STORE after a sync is not simply the last row's own (updated_at, id): a row more recent than
+ * `serverNowMs - CURSOR_SAFETY_MARGIN_MS` is not yet "stable" (a slightly-earlier-timestamped sibling transaction
+ * might still be open and commit after this pull already ran), so the stored cursor only advances up to the last
+ * row that IS old enough to trust. Every row this sync pulled is still applied locally regardless (see syncConfig)
+ * -- only the boundary used to decide what to ask for NEXT time stays conservative, and a row left behind the
  * boundary is simply re-fetched (and re-applied, harmlessly: upsert is idempotent by id) on a later sync once it
  * has aged past the margin. Rows must be ordered ascending by (updated_at, id) and already validated (parsed)
  * before this is called -- an attacker- or bug-supplied batch out of order would otherwise accept a stale boundary.
+ * `serverNowMs` must come from the transport's own ConfigPage.serverNowMs, never the caller's local clock.
  */
 export function stableCursor(
   rows: { updated_at: string; id: string }[],
-  nowMs: number,
+  serverNowMs: number,
   marginMs: number = CURSOR_SAFETY_MARGIN_MS,
 ): ConfigCursor | undefined {
-  const floorMs = nowMs - marginMs;
+  const floorMs = serverNowMs - marginMs;
   let result: ConfigCursor | undefined;
   for (const row of rows) {
     if (Date.parse(row.updated_at) > floorMs) break; // ascending order: nothing after this is stable either
@@ -91,37 +113,57 @@ export function stableCursor(
 }
 
 export interface SyncConfigOptions {
-  /** Injected so a test can control which rows count as "stable" without a real clock; a real sync just takes the
-   * default. */
-  now?: () => number;
   marginMs?: number;
 }
 
-/** Pulls every config table (in CONFIG_TABLES order) since each one's own stored cursor, then open_sessions in
- * full. Stops at the first invalid batch or thrown error without advancing that table's cursor or touching tables
- * after it in the order -- a partial sync (some tables moved on, one left exactly where it was) is always safe to
- * resume from, since each table's cursor is independent and a resumed sync just continues where it stopped. */
+/** Pulls every config table (in CONFIG_TABLES order) since each one's own stored cursor, paging until a call
+ * returns zero rows, then open_sessions in full. Stops at the first invalid page or thrown error without
+ * advancing that table's cursor past what earlier pages of the same table already applied, and without touching
+ * tables after it in the order -- a partial sync (some tables moved on, one left exactly where it was, possibly
+ * mid-way through its own pages) is always safe to resume from, since each table's cursor is independent and a
+ * resumed sync just continues where it stopped. */
 export async function syncConfig(
   transport: PullTransport,
   store: ConfigStore,
   options: SyncConfigOptions = {},
 ): Promise<SyncOutcome> {
-  const now = options.now ?? Date.now;
   const tables: Partial<Record<ConfigTable, number>> = {};
   try {
     for (const table of CONFIG_TABLES) {
-      const cursor = await store.getCursor(table);
-      const raw = await transport.pullConfig(table, cursor);
-      const parsed = CONFIG_PARSERS[table](raw);
-      if (!parsed.ok) return { kind: "INVALID_ROWS", table, issues: parsed.issues };
-      // upsert() always runs, even for zero rows: that is what tells the store this table has been synced at
-      // least once (see upsert()'s own doc). Every pulled row is applied locally regardless of how far the
-      // STORED cursor is allowed to advance (stableCursor() below is deliberately conservative about that, not
-      // about what reaches the device).
-      await store.upsert(table, parsed.value);
-      const stable = stableCursor(parsed.value as { updated_at: string; id: string }[], now());
+      let cursor = await store.getCursor(table);
+      const allRows: { updated_at: string; id: string }[] = [];
+      let serverNowMs = 0;
+      let sawAnyPage = false;
+      for (let page = 0; ; page++) {
+        if (page >= MAX_PAGES_PER_TABLE) {
+          return {
+            kind: "FAILED",
+            error: new Error(
+              `pullConfig(${table}) did not terminate after ${MAX_PAGES_PER_TABLE} pages`,
+            ),
+          };
+        }
+        const result = await transport.pullConfig(table, cursor);
+        serverNowMs = result.serverNowMs;
+        sawAnyPage = true;
+        if (result.rows.length === 0) break; // the only unambiguous "no more rows" signal, whatever the page size was
+        const parsed = CONFIG_PARSERS[table](result.rows);
+        if (!parsed.ok) return { kind: "INVALID_ROWS", table, issues: parsed.issues };
+        // upsert() runs per page, not once for the whole table: an earlier page's rows stay durably stored even
+        // if a later page of the same table turns out invalid.
+        await store.upsert(table, parsed.value);
+        const typedRows = parsed.value as { updated_at: string; id: string }[];
+        allRows.push(...typedRows);
+        const last = typedRows[typedRows.length - 1];
+        if (last) cursor = { updatedAt: last.updated_at, id: last.id };
+      }
+      // upsert() must run at least once even when every page was empty: that is what tells the store this table
+      // has been synced at least once (see upsert()'s own doc) -- the per-page calls above never fire at all when
+      // the very first page is already empty.
+      if (allRows.length === 0 && sawAnyPage) await store.upsert(table, []);
+      const stable = stableCursor(allRows, serverNowMs, options.marginMs);
       if (stable) await store.setCursor(table, stable);
-      tables[table] = parsed.value.length;
+      tables[table] = allRows.length;
     }
 
     const rawSessions = await transport.pullOpenSessions();
