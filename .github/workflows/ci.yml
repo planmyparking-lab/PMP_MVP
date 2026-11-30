@@ -81,7 +81,7 @@ jobs:
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc >/dev/null
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-16 postgresql-16-pgtap
+          sudo apt-get install -y --no-install-recommends postgresql-16 postgresql-16-pgtap postgresql-contrib-16
           # The package's postinst normally creates and starts the default cluster itself, but on this runner that
           # step is skipped (deferred service restarts: "No containers need to be restarted" / no systemd session),
           # so pg_ctlcluster has nothing to start. Create it explicitly rather than relying on the postinst hook.

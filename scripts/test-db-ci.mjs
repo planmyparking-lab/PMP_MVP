@@ -10,6 +10,7 @@
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { checkDbTypes } from "./check-db-types.mjs";
 import { evaluate, parseTap } from "./test-db.mjs";
 
 const DB = "pmp_ci";
@@ -82,9 +83,27 @@ async function main() {
        $$;`,
       "removing default privileges from pgTAP's own relations in public",
     );
+    // Supabase itself keeps pgcrypto in a dedicated `extensions` schema (confirmed against a real project:
+    // `select extname, extnamespace::regnamespace from pg_extension`), and migrations such as 0015_set_staff_pin.sql
+    // call it as extensions.hmac(...)/extensions.gen_random_bytes(...) to match that convention. A plain Postgres
+    // has neither the schema nor the extension, so mirror Supabase's layout here rather than loosening migrations
+    // to tolerate a schema CI alone doesn't have.
+    await must(
+      db,
+      "create schema if not exists extensions; create extension if not exists pgcrypto with schema extensions;",
+      "enabling pgcrypto in the extensions schema (is the postgresql-16-contrib package installed?)",
+    );
     for (const m of sqlFiles("supabase/migrations", ".sql")) {
       await must(db, m.sql, `migration ${m.name}`);
       console.log(`applied ${m.name}`);
+    }
+
+    try {
+      await checkDbTypes((sql) => psql([...db, "-F", "|"], sql).then((r) => r.out));
+      console.log("packages/db-types/index.ts matches the applied migrations");
+    } catch (e) {
+      failed = true;
+      console.log(`FAILED packages/db-types: ${e.message}`);
     }
 
     for (const t of sqlFiles("supabase/tests", ".test.sql")) {

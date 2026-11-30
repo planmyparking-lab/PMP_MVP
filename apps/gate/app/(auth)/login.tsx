@@ -3,12 +3,14 @@ import { StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 
 import {
+  LOCKOUT_MAX_FAILS,
   isLocked,
   lockRemainingMs,
   recordFailedAttempt,
   recordSuccessfulLogin,
   type LockoutRecord,
 } from "../../src/auth/lockout";
+import { countsTowardLockout, verifyPin } from "../../src/auth/pinAuth";
 import { loginStalenessGate, pinShapeError } from "../../src/auth/pinSession";
 import { createSubmissionGuard } from "../../src/auth/submissionGuard";
 import { useHealth, useI18n } from "../../src/ui/useSyncState";
@@ -21,15 +23,18 @@ import { DEV_CONTROLS_ENABLED } from "../../src/lib/buildMode";
  * Login screen (GATE-09 sequences 1-5): staff picker, PIN input, the 5-fail/5-minute lockout
  * countdown, the 14-day (or never-synced) staleness gate, and the labeled dev bypass.
  *
- * Honesty notes:
- * - PIN "verification" cannot exist yet: the hash parameters (IC-06, owner Akanksha) are not
- *   agreed, so a submitted PIN shows the pending note and is NOT counted as a failed attempt —
- *   counting unverifiable attempts toward a lockout would be fabrication. The lockout machinery
- *   itself is real and exercised via the clearly-labeled dev simulation button;
+ * How a login is decided:
+ * - the PIN is verified on the phone against the synced IC-06 record (`pinAuth.verifyPin`,
+ *   PBKDF2-HMAC-SHA256 as decided in OQ-74): no network call, so it works in airplane mode;
+ * - only a real mismatch counts toward the 5-fail lockout. A guard with no PIN on this phone, a
+ *   deactivated guard or an unreadable record is refused with its own message and is NOT counted,
+ *   because none of those is a wrong guess;
+ * - the failed attempt is held in memory before it is persisted, so a failed save can never give
+ *   free retries (and PIN actions stay blocked when the save fails, see port.tsx);
+ * - the 14-day / never-synced staleness gate refuses the login itself, not just the banner;
  * - the lockout record is the restored one (port.lockout; restart-rollback aware per
  *   pinSession.ts) and every mutation is persisted through port.persistLockoutElapsed;
- * - the staleness gate reads the REAL health snapshot: in the dev shell lastSyncAt is null, so
- *   the never-synced refusal shows — the bypass button is the only entrance and it labels itself.
+ * - the dev bypass and the simulated wrong PIN exist only in a labelled DEV build.
  */
 
 export default function LoginScreen() {
@@ -41,7 +46,6 @@ export default function LoginScreen() {
   const [staffId, setStaffId] = useState<string | null>(null);
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [pendingVisible, setPendingVisible] = useState(false);
   const [record, setRecord] = useState<LockoutRecord>(port.lockout.record);
   const [busy, setBusy] = useState(false);
   const submissionGuard = useRef(createSubmissionGuard()).current;
@@ -64,21 +68,99 @@ export default function LoginScreen() {
   );
   const stale = loginStalenessGate(health?.lastSyncAt ?? null, Date.now());
 
-  function submit() {
+  async function submit() {
     if (!lockoutReady || busy || locked) return;
-    const shape = pinShapeError(pin);
-    if (shape !== null) {
+    if (pinShapeError(pin) !== null) {
       setError(t("login.wrongLength"));
       return;
     }
-    // IC-06 pending: nothing on this phone can verify a PIN, so this is a pending notice, not a
-    // counted failure (see header) — and never a silent "success".
-    setPendingVisible(true);
+    const candidate = port.config.staff.find((row) => row.staffId === staffId);
+    if (candidate === undefined) {
+      setError(t("login.chooseStaff"));
+      return;
+    }
+    if (!stale.ok) {
+      setError(
+        stale.reason === "NEVER_SYNCED"
+          ? t("login.stalenessNever")
+          : t("login.stalenessDays", { days: Math.floor(stale.daysOld) }),
+      );
+      return;
+    }
+    const release = submissionGuard.tryAcquire();
+    if (release === null) return;
+    setBusy(true);
     setError(null);
-    addLogLine(
-      "PIN submitted — verification not configured (IC-06); attempt not counted",
-      new Date().toISOString(),
-    );
+    try {
+      let result;
+      try {
+        result = await verifyPin(candidate.staffId, pin, {
+          staffId: candidate.staffId,
+          pinHash: candidate.pinHash,
+          pinSalt: candidate.pinSalt,
+          active: candidate.active !== false,
+        });
+      } catch {
+        setError(t("login.verifyFailed"));
+        return;
+      }
+
+      if (result.ok) {
+        const cleared = recordSuccessfulLogin();
+        try {
+          await port.persistLockoutElapsed(cleared);
+        } catch {
+          setError(t("login.lockoutPersistenceFailed"));
+          return;
+        }
+        setRecord(cleared);
+        port.setStaffSession({
+          staffId: candidate.staffId,
+          name: candidate.name,
+          role: candidate.role,
+          startedAtIso: new Date().toISOString(),
+        });
+        addLogLine("PIN login succeeded", new Date().toISOString());
+        setPin("");
+        router.replace("/");
+        return;
+      }
+
+      if (countsTowardLockout(result)) {
+        const next = recordFailedAttempt(record, lockoutElapsedNow());
+        setRecord(next); // in memory first: a failed save must not hand out free retries
+        setPin("");
+        try {
+          await port.persistLockoutElapsed(next);
+        } catch {
+          setError(t("login.lockoutPersistenceFailed"));
+          return;
+        }
+        if (!isLocked(next, lockoutElapsedNow())) {
+          setError(t("login.wrongPin", { left: LOCKOUT_MAX_FAILS - next.failCount }));
+        }
+        addLogLine(
+          `PIN login failed (counted ${next.failCount}/${LOCKOUT_MAX_FAILS})`,
+          new Date().toISOString(),
+        );
+        return;
+      }
+
+      // Not a wrong guess: nothing is counted toward the lockout.
+      setError(
+        result.reason === "NO_PIN_SET"
+          ? t("login.pinNotSet")
+          : result.reason === "INACTIVE"
+            ? t("login.staffInactive")
+            : result.reason === "BAD_PIN_SHAPE"
+              ? t("login.wrongLength")
+              : t("login.recordUnreadable"),
+      );
+      addLogLine(`PIN login refused (${result.reason}); not counted`, new Date().toISOString());
+    } finally {
+      release();
+      setBusy(false);
+    }
   }
 
   async function simulateWrongPin() {
@@ -173,14 +255,16 @@ export default function LoginScreen() {
       )}
 
       <Text style={styles.label}>{t("login.chooseStaff")}</Text>
-      {port.config.staff.map((candidate) => (
-        <ToggleRow
-          key={candidate.staffId}
-          label={`${candidate.name} · ${candidate.role}`}
-          active={staffId === candidate.staffId}
-          onPress={() => setStaffId(candidate.staffId)}
-        />
-      ))}
+      {port.config.staff
+        .filter((candidate) => candidate.active !== false)
+        .map((candidate) => (
+          <ToggleRow
+            key={candidate.staffId}
+            label={`${candidate.name} · ${candidate.role}`}
+            active={staffId === candidate.staffId}
+            onPress={() => setStaffId(candidate.staffId)}
+          />
+        ))}
 
       <Text style={styles.label}>{t("login.pinPrompt")}</Text>
       <TextInput
@@ -188,7 +272,6 @@ export default function LoginScreen() {
         value={pin}
         onChangeText={(raw) => {
           setPin(raw.replace(/\D/g, "").slice(0, 6));
-          setPendingVisible(false);
         }}
         keyboardType="number-pad"
         secureTextEntry
@@ -197,12 +280,6 @@ export default function LoginScreen() {
         accessibilityLabel={t("login.pinPrompt")}
       />
       {error !== null && <Note tone="danger">{error}</Note>}
-      {pendingVisible && (
-        <View>
-          <Note tone="warn">{t("login.verifyPendingTitle")}</Note>
-          <Muted>{t("login.verifyPendingBody")}</Muted>
-        </View>
-      )}
 
       {locked ? (
         <Note tone="danger">
@@ -213,9 +290,9 @@ export default function LoginScreen() {
         </Note>
       ) : (
         <BigButton
-          title={t("login.title")}
-          onPress={() => submit()}
-          disabled={!lockoutReady || busy || pendingVisible}
+          title={busy ? t("login.verifying") : t("login.title")}
+          onPress={() => void submit()}
+          disabled={!lockoutReady || busy}
         />
       )}
 
@@ -237,7 +314,7 @@ export default function LoginScreen() {
           </View>
 
           <View>
-            <Muted>{`${t("login.devSimulateWrongPin")} · ${t("login.verifyPendingBody")}`}</Muted>
+            <Muted>{t("login.devSimulateWrongPin")}</Muted>
             <BigButton
               title={t("login.devSimulateWrongPin")}
               kind="quiet"
