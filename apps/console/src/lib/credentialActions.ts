@@ -1,12 +1,16 @@
 import { z } from "zod";
 
 /**
- * CON-02 credential actions the Console can perform with the #34 column grants: deactivate a guard (`staff.active`) and
- * revoke a phone (`devices.revoked_at`). Adding a guard, setting a PIN, reactivating a guard and enrolling a phone need
- * database functions that do not exist yet (`set_staff_pin`, `create_enrollment_code`, IC-05, IC-06), so they are not
- * offered here. Row-level security is the real control; these helpers only shape input and messages.
+ * CON-02 credential actions: deactivate a guard (`staff.active`), revoke a phone (`devices.revoked_at`) and set a PIN or
+ * reactivate a guard through `set_staff_pin` (0015). Adding a guard and enrolling a phone need database functions that do
+ * not exist yet (`create_enrollment_code`, IC-05), so they are not offered here. Row-level security is the real control; these helpers only shape input and messages.
  */
 export const GuardTarget = z.object({ staff_id: z.uuid() });
+export const GuardPinInput = z.object({
+  staff_id: z.uuid(),
+  pin: z.string().max(32),
+  mode: z.enum(["reset", "reactivate"]),
+});
 export const DeviceTarget = z.object({ device_id: z.uuid() });
 
 export interface ActionState {
@@ -16,12 +20,8 @@ export interface ActionState {
 
 export const ACTION_IDLE: ActionState = { ok: false, message: null };
 
-/** Why reactivating is not offered (sheet C2 step 3: "reactivation requires a new PIN"). */
-export const REACTIVATE_UNAVAILABLE =
-  "Reactivating a guard needs a new PIN, and PINs can only be set through set_staff_pin, which is not built yet.";
-
 export const ADD_GUARD_UNAVAILABLE =
-  "Adding a guard needs set_staff_pin (IC-06), which hashes the PIN in the database. It is not built yet.";
+  "Adding a guard needs a database function that creates the staff row (set_staff_pin only sets the PIN of an existing guard). It is not built yet.";
 
 export const ADD_DEVICE_UNAVAILABLE =
   "Adding a phone needs create_enrollment_code and enroll_device (IC-05). They are not built yet.";
@@ -36,6 +36,23 @@ export function credentialUpdateError(code: string | null | undefined): string {
       return "This table is not available in the database yet.";
     default:
       return "Nothing was saved. Try again in a moment.";
+  }
+}
+
+/** User-facing text for a failed `set_staff_pin` call. Never echoes the database message (it could name the PIN rule). */
+export function pinRpcError(code: string | null | undefined): string {
+  switch (code) {
+    case "22023":
+      return "That PIN is not allowed. Use 4 to 6 digits, not all the same, and not a simple run such as 1234.";
+    case "42501":
+      return "Your account cannot set PINs for this facility.";
+    case "P0002":
+      return "That guard no longer exists. Reload the page.";
+    case "PGRST202":
+    case "42883":
+      return "Setting a PIN is not available in the database yet.";
+    default:
+      return "The PIN was not saved. Try again in a moment.";
   }
 }
 

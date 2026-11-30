@@ -43,7 +43,7 @@ vi.mock("../src/lib/supabase/server", () => ({
 
 import { revalidatePath } from "next/cache";
 import { resolveConflict } from "../app/conflicts/actions";
-import { deactivateGuard, revokeDevice } from "../app/devices/actions";
+import { deactivateGuard, revokeDevice, setGuardPin } from "../app/devices/actions";
 import { ACTION_IDLE, credentialUpdateError, nothingChanged } from "../src/lib/credentialActions";
 
 const SESSION_FACILITY = "0190f0f0-0000-7000-8000-0000000000f1";
@@ -244,5 +244,54 @@ describe("resolveConflict", () => {
         .ok,
     ).toBe(false);
     expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
+  });
+});
+
+describe("setGuardPin", () => {
+  const pinForm = (o: Record<string, string> = {}) =>
+    form({ staff_id: STAFF, pin: "4826", mode: "reset", ...o });
+
+  it("checks the guard is in the session's facility, then sets the PIN through set_staff_pin", async () => {
+    const r = await setGuardPin(ACTION_IDLE, pinForm());
+    expect(r.ok).toBe(true);
+    expect(eqCalls()).toContainEqual(["eq", "facility_id", SESSION_FACILITY]);
+    expect(state.calls).toContainEqual([
+      "rpc",
+      "set_staff_pin",
+      { p_staff_id: STAFF, p_pin: "4826" },
+    ]);
+    expect(state.calls.some((c) => c[0] === "update")).toBe(false);
+    expect(revalidatePath).toHaveBeenCalledWith("/devices");
+  });
+
+  it("reactivates only after the PIN was saved", async () => {
+    const r = await setGuardPin(ACTION_IDLE, pinForm({ mode: "reactivate" }));
+    expect(r.ok).toBe(true);
+    const order = state.calls.map((c) => c[0]);
+    expect(order.indexOf("rpc")).toBeLessThan(order.indexOf("update"));
+    expect(state.calls).toContainEqual(["update", { active: true }]);
+  });
+
+  it("does not reactivate when the PIN was refused, and never echoes the database message", async () => {
+    state.rpc = { data: null, error: { code: "22023", message: "PIN cannot repeat one digit" } };
+    const r = await setGuardPin(ACTION_IDLE, pinForm({ mode: "reactivate" }));
+    expect(r.ok).toBe(false);
+    expect(r.message).not.toContain("repeat one digit");
+    expect(state.calls.some((c) => c[0] === "update")).toBe(false);
+  });
+
+  it("rejects a weak PIN before any database call, and a guard of another facility", async () => {
+    expect((await setGuardPin(ACTION_IDLE, pinForm({ pin: "1234" }))).ok).toBe(false);
+    expect(state.calls.length).toBe(0);
+    state.result = { data: [], error: null };
+    expect((await setGuardPin(ACTION_IDLE, pinForm())).ok).toBe(false);
+    expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
+  });
+
+  it("keeps the PIN out of the audit log", async () => {
+    const spy = vi.spyOn(console, "info").mockImplementation(() => {});
+    await setGuardPin(ACTION_IDLE, pinForm());
+    expect(JSON.stringify(spy.mock.calls)).not.toContain("4826");
+    spy.mockRestore();
   });
 });
