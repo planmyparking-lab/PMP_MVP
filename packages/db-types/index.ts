@@ -822,6 +822,10 @@ export type Database = {
       };
       report_job_max_attempts: { Args: Record<PropertyKey, never>; Returns: number };
       report_job_post: { Args: { p_body: Json; p_key: string; p_url: string }; Returns: undefined };
+      report_job_record_delivery: {
+        Args: { p_job_run_id: string; p_tag: string };
+        Returns: undefined;
+      };
       report_run_retryable: {
         Args: { p_attempts: number; p_finished: string; p_started: string; p_status: string };
         Returns: boolean;

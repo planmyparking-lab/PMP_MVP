@@ -10,7 +10,7 @@ a table, view or function that this file has no entry for, so staleness is caugh
 though it only checks that every live object has _an_ entry, not that each entry's shape (columns, arg types) is
 still correct; regenerating is still the only way to pick up a changed column or argument type.
 
-## How this file was produced (27 Nov 2026; regenerated for 0012-0015 on 29 Nov 2026; for 0016-0017 on 30 Nov 2026)
+## How this file was produced (27 Nov 2026; regenerated for 0012-0015 on 29 Nov 2026; for 0016-0017 on 30 Nov 2026; for report_job_record_delivery in 0017 later the same day)
 
 1. Create a throwaway database on the local Supabase Postgres container (never the working local database).
 2. Apply `scripts/ci-supabase-stub.sql`, then every file in `supabase/migrations/` in order, with `ON_ERROR_STOP`.
@@ -33,3 +33,11 @@ postgres`, not just produce a stale type file.
   `public` (not in Supabase's own `extensions` schema), and `supabase gen types` does not filter out an extension's own
   functions the way `scripts/check-db-types.mjs` does -- it will otherwise generate dozens of `pgtap` internals
   (`_cleanup`, `_contract_on`, ...) into this file.
+
+For a small change (one new function added to an already-applied migration, no table/column changes), it is simpler to
+reapply the migrations to the local stack's own `postgres` database with `supabase db reset`, drop `pgtap` there, run
+`supabase gen types typescript --local --schema public`, format and add the header, then re-create `pgtap` so
+`pnpm test:db` still works afterward. This reuses the stack's default database directly rather than a separate scratch
+one -- safe here because `supabase db reset` already discards and rebuilds it from the migrations, so there is no local
+state to protect, and it sidesteps the `pg_cron`/`cron.database_name` naming constraint above for free since that
+database is already named `postgres`.
