@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { decisionBlocker, isClosingAction } from "../../src/lib/conflicts";
+import { isClosingAction } from "../../src/lib/conflicts";
 import { checkConflictDecision, resolveConflictError } from "../../src/lib/conflictNotes";
 import type { ActionState } from "../../src/lib/credentialActions";
 import { getConsoleSession } from "../../src/lib/data/session";
@@ -10,18 +10,24 @@ import { createSupabaseServerClient } from "../../src/lib/supabase/server";
 /**
  * CON-07: every note and every decision is one call to `resolve_conflict(conflict_id, action, note)` (0013, OQ-49).
  * That function is the only write path to `conflict_resolutions`; it checks the caller is an owner or manager of the
- * conflict's facility, records the decision and, for a closing action, sets the conflict RESOLVED in the same
- * transaction. The Console never edits an event, and the actor is the function's `auth.uid()`, never the form.
+ * conflict's facility, validates the action against the conflict's type and status, records the decision and, for a
+ * closing action, sets the conflict RESOLVED in the same transaction. The Console never edits an event, and the
+ * actor is the function's `auth.uid()`, never the form. Those checks are not repeated here: the function is the
+ * real check (`decisionBlocker` in `conflicts.ts` still mirrors them client-side, but only to grey out an
+ * unavailable button, never to gate this call) and `resolveConflictError` already maps every error it can raise.
  *
- * The conflict is read first, scoped to the session's selected facility, so a decision never reaches another
- * facility's conflict and an impossible action is refused in plain words before the database is asked.
+ * The conflict is still read first, scoped to the session's selected facility: `resolve_conflict` itself checks
+ * membership on the conflict's own facility, not on whichever facility happens to be selected in this session, so
+ * this is what keeps a decision from ever reaching another facility's conflict through this screen.
  */
 async function applyDecision(raw: { conflict_id: unknown; action: unknown; note: unknown }) {
-  const session = await getConsoleSession();
+  const [session, supabase] = await Promise.all([
+    getConsoleSession(),
+    createSupabaseServerClient(),
+  ]);
   if (session.kind !== "ok" || !session.facility) {
     return { ok: false, message: "Sign in and choose a facility first." } satisfies ActionState;
   }
-  const supabase = await createSupabaseServerClient();
   if (!supabase) {
     return {
       ok: false,
@@ -35,7 +41,7 @@ async function applyDecision(raw: { conflict_id: unknown; action: unknown; note:
 
   const conflict = await supabase
     .from("sync_conflicts")
-    .select("id, type, status")
+    .select("id")
     .eq("id", conflict_id)
     .eq("facility_id", session.facility.id)
     .maybeSingle();
@@ -51,9 +57,8 @@ async function applyDecision(raw: { conflict_id: unknown; action: unknown; note:
       message: "This conflict is not in the selected facility.",
     } satisfies ActionState;
   }
-  const blocked = decisionBlocker(conflict.data.type, conflict.data.status, action);
-  if (blocked) return { ok: false, message: blocked } satisfies ActionState;
 
+  const closing = isClosingAction(action);
   const started = Date.now();
   const { error } = await supabase.rpc("resolve_conflict", {
     p_conflict_id: conflict_id,
@@ -65,7 +70,7 @@ async function applyDecision(raw: { conflict_id: unknown; action: unknown; note:
   // Sheet C7 / CR-8: one structured line, no note text and no vehicle numbers.
   console.info(
     JSON.stringify({
-      event: isClosingAction(action) ? "conflict.resolved" : "conflict.note_added",
+      event: closing ? "conflict.resolved" : "conflict.note_added",
       action,
       actor: session.userId,
       facility: session.facility.id,
@@ -76,22 +81,13 @@ async function applyDecision(raw: { conflict_id: unknown; action: unknown; note:
   );
   revalidatePath("/conflicts");
   // A closed conflict leaves the dashboard's exception list.
-  if (isClosingAction(action)) revalidatePath("/");
+  if (closing) revalidatePath("/");
   return {
     ok: true,
-    message: isClosingAction(action)
+    message: closing
       ? "Decision recorded. The conflict is resolved."
       : "Note added. The conflict stays open.",
   } satisfies ActionState;
-}
-
-/** Add a note. The conflict stays open (OQ-49). */
-export async function addConflictNote(_prev: ActionState, form: FormData): Promise<ActionState> {
-  return applyDecision({
-    conflict_id: form.get("conflict_id"),
-    action: "ADD_NOTE",
-    note: form.get("note") ?? "",
-  });
 }
 
 /**

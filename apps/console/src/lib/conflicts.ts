@@ -111,19 +111,3 @@ export function allowedConflictActions(type: ConflictType): readonly ConflictAct
 export function isClosingAction(action: ConflictAction): boolean {
   return action !== "ADD_NOTE";
 }
-
-/**
- * Why `action` cannot be taken on a conflict of this type and status, or null when it can. Mirrors resolve_conflict()
- * (0013) so the Console refuses early with plain words; the function remains the real check.
- */
-export function decisionBlocker(
-  type: ConflictType,
-  status: ConflictStatus,
-  action: ConflictAction,
-): string | null {
-  if (!allowedConflictActions(type).includes(action)) {
-    return `${CONFLICT_ACTION_LABELS[action]} is not available for this kind of conflict.`;
-  }
-  if (isClosingAction(action) && status !== "OPEN") return "This conflict is already resolved.";
-  return null;
-}

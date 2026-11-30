@@ -42,7 +42,7 @@ vi.mock("../src/lib/supabase/server", () => ({
 }));
 
 import { revalidatePath } from "next/cache";
-import { addConflictNote, resolveConflict } from "../app/conflicts/actions";
+import { resolveConflict } from "../app/conflicts/actions";
 import { deactivateGuard, revokeDevice } from "../app/devices/actions";
 import { ACTION_IDLE, credentialUpdateError, nothingChanged } from "../src/lib/credentialActions";
 
@@ -142,11 +142,11 @@ describe("revokeDevice", () => {
   });
 });
 
-describe("addConflictNote (through resolve_conflict)", () => {
-  it("records the note with resolve_conflict after checking the conflict is in the session's facility", async () => {
-    const r = await addConflictNote(
+describe("resolveConflict", () => {
+  it("records a note with resolve_conflict after checking the conflict is in the session's facility", async () => {
+    const r = await resolveConflict(
       ACTION_IDLE,
-      form({ conflict_id: CONFLICT, note: " Checked " }),
+      form({ conflict_id: CONFLICT, action: "ADD_NOTE", note: " Checked " }),
     );
     expect(r).toEqual({ ok: true, message: "Note added. The conflict stays open." });
     expect(eqCalls()).toContainEqual(["eq", "facility_id", SESSION_FACILITY]);
@@ -161,13 +161,14 @@ describe("addConflictNote (through resolve_conflict)", () => {
 
   it("refuses a conflict of another facility without calling the function", async () => {
     state.single = { data: null, error: null };
-    const r = await addConflictNote(ACTION_IDLE, form({ conflict_id: CONFLICT, note: "x" }));
+    const r = await resolveConflict(
+      ACTION_IDLE,
+      form({ conflict_id: CONFLICT, action: "ADD_NOTE", note: "x" }),
+    );
     expect(r).toEqual({ ok: false, message: "This conflict is not in the selected facility." });
     expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
   });
-});
 
-describe("resolveConflict", () => {
   it("closes the conflict with the submitted action; the optional note goes as null when blank", async () => {
     const r = await resolveConflict(
       ACTION_IDLE,
@@ -192,28 +193,33 @@ describe("resolveConflict", () => {
     expect(revalidatePath).not.toHaveBeenCalledWith("/");
   });
 
-  it("refuses an action the conflict type does not allow, without calling the function", async () => {
-    state.single = { data: { id: CONFLICT, type: "CLOCK_SKEW", status: "OPEN" }, error: null };
+  it("refuses an action the conflict type does not allow, mapping resolve_conflict's own refusal", async () => {
+    state.rpc = { data: null, error: { code: "22023", message: "action not allowed" } };
     const r = await resolveConflict(
       ACTION_IDLE,
       form({ conflict_id: CONFLICT, action: "KEEP_FIRST" }),
     );
-    expect(r.ok).toBe(false);
-    expect(r.message).toContain("not available");
-    expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
+    expect(r).toEqual({
+      ok: false,
+      message: "That action is not allowed for this kind of conflict.",
+    });
+    expect(state.calls).toContainEqual([
+      "rpc",
+      "resolve_conflict",
+      { p_conflict_id: CONFLICT, p_action: "KEEP_FIRST", p_note: null },
+    ]);
   });
 
-  it("refuses a closing action on a conflict that is already resolved", async () => {
-    state.single = {
-      data: { id: CONFLICT, type: "DUPLICATE_EXIT", status: "RESOLVED" },
-      error: null,
-    };
+  it("refuses a closing action on a conflict that is already resolved, mapping resolve_conflict's own refusal", async () => {
+    state.rpc = { data: null, error: { code: "55000", message: "conflict already resolved" } };
     const r = await resolveConflict(
       ACTION_IDLE,
       form({ conflict_id: CONFLICT, action: "KEEP_SECOND" }),
     );
-    expect(r).toEqual({ ok: false, message: "This conflict is already resolved." });
-    expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
+    expect(r).toEqual({
+      ok: false,
+      message: "Another owner or manager has already resolved this conflict. Reload the page.",
+    });
   });
 
   it("ignores a facility sent in the form and maps a database refusal without echoing it", async () => {

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 
 // The views import server actions, which pull in server-only code; they are not called when rendering.
 vi.mock("../app/conflicts/actions", () => ({
-  addConflictNote: vi.fn(),
   resolveConflict: vi.fn(),
 }));
 vi.mock("../app/devices/actions", () => ({ deactivateGuard: vi.fn(), revokeDevice: vi.fn() }));
@@ -24,7 +23,6 @@ import {
   GuardTarget,
   nothingChanged,
 } from "../src/lib/credentialActions";
-import { decisionBlocker } from "../src/lib/conflicts";
 import type { SyncConflictRow } from "../src/lib/conflicts";
 import type { FacilityLive } from "../src/lib/data/types";
 
@@ -66,19 +64,6 @@ describe("CON-07 conflict notes", () => {
     expect(checkConflictDecision({ conflict_id: CONFLICT, action: null, note: "" })).toMatchObject({
       ok: false,
     });
-  });
-
-  it("mirrors resolve_conflict(): which action is allowed for which type and status", () => {
-    expect(decisionBlocker("DUPLICATE_EXIT", "OPEN", "KEEP_FIRST")).toBeNull();
-    expect(decisionBlocker("DUPLICATE_ENTRY", "OPEN", "MARK_AS_TEST_ENTRY")).toBeNull();
-    expect(decisionBlocker("CLOCK_SKEW", "OPEN", "ACKNOWLEDGE")).toBeNull();
-    expect(decisionBlocker("CLOCK_SKEW", "OPEN", "KEEP_FIRST")).toContain("not available");
-    expect(decisionBlocker("ORPHAN_EXIT", "OPEN", "ACKNOWLEDGE")).toContain("not available");
-    expect(decisionBlocker("DUPLICATE_EXIT", "RESOLVED", "KEEP_SECOND")).toBe(
-      "This conflict is already resolved.",
-    );
-    // A note is always allowed, even on a resolved conflict.
-    expect(decisionBlocker("DUPLICATE_EXIT", "RESOLVED", "ADD_NOTE")).toBeNull();
   });
 
   it("never shows the database message when resolve_conflict refuses", () => {
