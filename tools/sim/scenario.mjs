@@ -33,6 +33,7 @@ function envelope({ id, facilityId, deviceId, staffId, deviceTime, type, session
  *   seed: number, vehicles?: number, durationMs?: number,
  *   facilityId: string, zoneId: string,
  *   deviceAId: string, deviceBId: string, staffAId: string, staffBId: string,
+ *   nowMs?: number,
  * }} opts
  * @returns {{ events: object[], injected: { duplicateExitEventId: string, lateEntryEventId: string,
  *   clockSkewEventId: string, schemaTooOldEventId: string, vehicleCount: number } }}
@@ -47,6 +48,14 @@ export function generateScenario({
   deviceBId,
   staffAId,
   staffBId,
+  // The one input NOT derived from the seed: the clock-skew injection (C6) must be ahead of whatever the real
+  // database's clock reads when run.mjs actually submits it, which is inherently a real-world moment, not
+  // something a seed can encode. Taking it as an explicit parameter (default Date.now(), the caller's own "now")
+  // rather than reading Date.now() internally is what keeps this function itself pure and reproducible: the same
+  // seed AND the same nowMs always produce the identical event list, which is the property a reviewer (Akanksha)
+  // found broken when it read Date.now() directly -- two calls in the same test, a seed apart in time only by
+  // however long a few lines of code take to run, could and did produce different timestamps.
+  nowMs = Date.now(),
 }) {
   const rng = makeRng(seed);
   const devices = [
@@ -146,7 +155,7 @@ export function generateScenario({
       facilityId,
       deviceId: skewTarget.device.id,
       staffId: skewTarget.device.staffId,
-      deviceTime: utcTime(Date.now() + 24 * 60 * 60 * 1000),
+      deviceTime: utcTime(nowMs + 24 * 60 * 60 * 1000),
       type: "EXIT",
       // A fresh session (not skewTarget.sessionId: reusing it would also trip DUPLICATE_EXIT, conflating two
       // injections into one event and making the oracle's "every conflict present was injected, and every

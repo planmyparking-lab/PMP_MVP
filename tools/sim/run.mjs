@@ -50,6 +50,10 @@ insert into public.devices (id, facility_id, name, auth_user_id) values
 `);
 
   try {
+    // One "now" for both the scenario's clock-skew injection and the oracle's own CLOCK_SKEW check, captured once,
+    // before either runs: generateScenario() is otherwise a pure function of its inputs (seed included), and the
+    // oracle must judge "ahead of received_at" against the same reference point the scenario used to construct it.
+    const nowMs = Date.now();
     const { events, injected } = generateScenario({
       seed,
       vehicles,
@@ -59,6 +63,7 @@ insert into public.devices (id, facility_id, name, auth_user_id) values
       deviceBId,
       staffAId,
       staffBId,
+      nowMs,
     });
     const deviceIds = [
       { id: deviceAId, authId: authAId },
@@ -71,8 +76,7 @@ insert into public.devices (id, facility_id, name, auth_user_id) values
     // orders disagreeing produced a real, reproducible mismatch (an injected duplicate-exit's session picking up
     // an extra, order-dependent ORPHAN_EXIT) that only this fix, not a change to oracle.mjs's own rules, resolves.
     const submissionOrder = deviceIds.flatMap((d) => events.filter((e) => e.device_id === d.id));
-    const receivedAtMs = Date.now();
-    const expected = computeOracle(submissionOrder, receivedAtMs);
+    const expected = computeOracle(submissionOrder, nowMs);
 
     let accepted = 0;
     let rejected = 0;
@@ -123,8 +127,20 @@ insert into public.devices (id, facility_id, name, auth_user_id) values
         `select count(*) from public.open_sessions where facility_id = '${facilityId}'`,
       )[0],
     };
+    const resendResults = [];
     for (let i = 0; i < 2; i++)
-      ingestAsDevice(firstBatchDevice.authId, firstBatchForIdempotencyCheck);
+      resendResults.push(ingestAsDevice(firstBatchDevice.authId, firstBatchForIdempotencyCheck));
+    const allDuplicate = resendResults.every(
+      (r) =>
+        r.accepted === 0 &&
+        r.rejected === 0 &&
+        r.duplicates === firstBatchForIdempotencyCheck.length,
+    );
+    ok(
+      "every event in a resent batch comes back DUPLICATE, both times, not just ACCEPTED once more",
+      allDuplicate,
+      `resend totals: ${JSON.stringify(resendResults.map((r) => ({ accepted: r.accepted, duplicates: r.duplicates, rejected: r.rejected })))}, batch size ${firstBatchForIdempotencyCheck.length}`,
+    );
     const after = {
       events: queryColumn(
         `select count(*) from public.events where facility_id = '${facilityId}'`,
