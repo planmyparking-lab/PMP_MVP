@@ -30,11 +30,19 @@ runtime (PowerSync's own client + bucket model) alongside it for only half the d
 ## What is built as a result
 
 `packages/sync-rules/src/{schema.ts, versionGate.ts, pull.ts}`: local read-only mirrors of `facilities`, `zones`,
-`tariffs`, `passes`, `staff` (via the `staff_for_device` view) and `open_sessions`, pulled with an `updated_at`
-cursor per table (migration `0018_sync_config_cursors.sql` adds the column, since none of those tables had one) and
-a version gate (`isSyncBlocked`) wrapping `@pmp/contracts`'s `isSupported`. `open_sessions` has no update path (a
-session is inserted on `ENTRY`, deleted on its matching `EXIT` — 0005's trigger), so it is pulled in full per
-facility rather than cursored.
+`tariffs`, `passes`, `staff` (via the `staff_for_device` view, including a deactivated row — OQ-76) and
+`open_sessions`, pulled with a composite `(updated_at, id)` cursor per table (migration
+`0018_sync_config_cursors.sql` adds the column, since none of those tables had one), not a plain `updated_at`
+cursor: two rows can share an identical `clock_timestamp()` reading from one bulk update, which a plain cursor can
+cut off mid-tie and permanently skip (Akanksha's review on #96). The stored cursor also deliberately lags the
+newest row it has applied by a short safety margin (`stableCursor()`, `CURSOR_SAFETY_MARGIN_MS`), since a row's
+timestamp is stamped when its own statement runs, not when its transaction commits — a slower, earlier-timestamped
+transaction can still commit after a faster, later one the cursor already advanced past, and the margin re-asks
+for that window rather than trusting it is never still in flight (idempotent upsert makes the harmless re-fetch
+free); this bounds the risk to transactions longer than the margin, it does not eliminate it the way a
+commit-ordered sequence column would — a heavier schema change, out of scope here. A version gate (`isSyncBlocked`)
+wraps `@pmp/contracts`'s `isSupported`. `open_sessions` has no update path (a session is inserted on `ENTRY`,
+deleted on its matching `EXIT` — 0005's trigger), so it is pulled in full per facility rather than cursored.
 
 ## What would change this decision
 
@@ -46,5 +54,7 @@ missing precondition, not a verdict that PowerSync fails the criteria.
 ## Acknowledgement
 
 SYNC-03's own "Definition of done" requires this record to be "merged and acknowledged by Nikhil and Akanksha" —
-that acknowledgement has not happened (no review from either has occurred); tracked as a gap in the PR that adds
-this file, not asserted here.
+**acknowledged by Nikhil** (review on #96, 30 Nov 2026): agrees with taking the spec's own named fallback given no
+PowerSync account or staging project exists to run the required go/no-go spike, and that guessing that result
+would be worse than declaring it blocked. **Akanksha's acknowledgement has not happened** (her reviews on #96 so
+far are about the pull/cursor mechanics, not the stack decision itself).
