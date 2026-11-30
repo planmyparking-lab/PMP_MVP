@@ -8,13 +8,17 @@ import { randomUUID } from "node:crypto";
 import { generateScenario } from "./scenario.mjs";
 import { computeOracle } from "./oracle.mjs";
 import { planBatches } from "./network.mjs";
-import { ingestAsDevice, queryColumn, runSql } from "./db.mjs";
+import { checkLocalEnvironment, ingestAsDevice, queryColumn, runSql } from "./db.mjs";
 import { writeReport } from "./report.mjs";
 
 const seed = Number(process.argv[2] ?? 20261130);
 const vehicles = Number(process.argv[3] ?? 300);
 
 async function main() {
+  // Before anything else, including the fixture insert below: this tool runs as a superuser and its cleanup
+  // deletes rows, so it must refuse to run against anything but the local dev stack (see db.mjs's own comment).
+  checkLocalEnvironment();
+
   const startedAt = new Date().toISOString();
   const assertions = [];
   const ok = (name, pass, detail = "") => assertions.push({ name, pass: Boolean(pass), detail });
@@ -176,10 +180,21 @@ insert into public.devices (id, facility_id, name, auth_user_id) values
         const [type, dedupe_key, status] = l.split("|");
         return { type, dedupe_key, status };
       });
+    // A real set comparison, not just a count: the oracle's `key` is the same value the DB calls `dedupe_key`
+    // (session id for DUPLICATE_EXIT/ORPHAN_EXIT, the event's own id for CLOCK_SKEW -- 0006_conflict_detector.sql),
+    // so every {type, key, status} triple is checked, not only how many rows exist (two counts matching by
+    // coincidence, while the actual types or which row resolved were wrong, must not pass this assertion).
+    const canon = (rows) =>
+      rows
+        .map((r) => `${r.type}:${r.key ?? r.dedupe_key}:${r.status}`)
+        .sort()
+        .join(",");
+    const actualCanon = canon(conflictRows);
+    const expectedCanon = canon(expected.conflicts);
     ok(
-      "exactly as many conflicts exist as the oracle expects, same types",
-      conflictRows.length === expected.conflicts.length,
-      `actual ${conflictRows.length} (${JSON.stringify(conflictRows)}), expected ${expected.conflicts.length} (${JSON.stringify(expected.conflicts)})`,
+      "the exact set of conflicts (type, dedupe key, status) matches the oracle, not just the count",
+      actualCanon === expectedCanon,
+      `actual: ${actualCanon || "(none)"}\nexpected: ${expectedCanon || "(none)"}`,
     );
 
     const dup = conflictRows.find((c) => c.type === "DUPLICATE_EXIT");
