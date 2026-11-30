@@ -2,6 +2,7 @@ import {
   EntryPayload,
   ExitPayload,
   formatRupees,
+  isUuid,
   OverridePayload,
   PaymentPayload,
   ShiftClosePayload,
@@ -191,8 +192,6 @@ export interface ActivityFilter {
   eventIds: string[];
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export function parseActivityFilter(
   params: Record<string, string | string[] | undefined>,
 ): ActivityFilter {
@@ -202,13 +201,13 @@ export function parseActivityFilter(
   const ids = one("events")
     .split(",")
     .map((s) => s.trim())
-    .filter((s) => UUID.test(s))
+    .filter((s) => isUuid(s))
     .slice(0, 20);
   return {
     type: (ACTIVITY_TYPES as readonly string[]).includes(type)
       ? (type as ActivityFilter["type"])
       : null,
-    sessionId: UUID.test(session) ? session : null,
+    sessionId: isUuid(session) ? session : null,
     eventIds: ids,
   };
 }

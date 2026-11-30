@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createIdGenerator, isUuidV7, newId } from "../src/index";
+import { createIdGenerator, isUuid, isUuidV7, newId } from "../src/index";
 
 describe("UUIDv7 (T-SYNC-01-U7)", () => {
   it("generates valid v7 ids", () => {
@@ -48,5 +48,13 @@ describe("UUIDv7 (T-SYNC-01-U7)", () => {
     expect(isUuidV7("5f1d2c3e-0000-4000-8000-000000000001")).toBe(false);
     expect(isUuidV7("not-a-uuid")).toBe(false);
     expect(isUuidV7(42)).toBe(false);
+  });
+
+  it("isUuid accepts any UUID version, unlike isUuidV7", () => {
+    expect(isUuid("5f1d2c3e-0000-4000-8000-000000000001")).toBe(true); // v4
+    expect(isUuid(newId())).toBe(true); // v7
+    expect(isUuid("not-a-uuid")).toBe(false);
+    expect(isUuid(42)).toBe(false);
+    expect(isUuid(undefined)).toBe(false);
   });
 });
