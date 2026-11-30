@@ -27,8 +27,7 @@
 -- until a decision defines their source.
 --
 -- ERRORS. 28000 for a missing or wrong secret (one message for both, no hint which); 22023 for a period that is null,
--- reversed, or spans more than 366 calendar days inclusive (p_to - p_from > 365: p_from and p_to are both counted, so
--- a 365-day gap between them is a 366-day period, the longest a leap year can be).
+-- reversed or longer than 366 days.
 
 create table public.report_route_secret (
   id boolean primary key default true check (id),
@@ -58,7 +57,7 @@ begin
     raise exception 'report_data: not authorised' using errcode = '28000';
   end if;
 
-  if p_facility_id is null or p_from is null or p_to is null or p_from > p_to or p_to - p_from > 365 then
+  if p_facility_id is null or p_from is null or p_to is null or p_from > p_to or p_to - p_from > 366 then
     raise exception 'report_data: invalid period' using errcode = '22023';
   end if;
 

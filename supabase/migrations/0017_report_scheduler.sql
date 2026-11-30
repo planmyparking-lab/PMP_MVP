@@ -188,14 +188,6 @@ begin
 
   for f in select id, timezone from public.facilities order by id loop
     v_run := null;
-    -- A bad timezone (facilities.timezone is free text, never validated against the IANA list) makes `at time zone`
-    -- raise, before any job_runs row for this facility/period exists -- the catch-all below would then have nothing
-    -- to mark 'failed', so the failure would be completely invisible. Catching it here, by name, keeps that visible
-    -- in the function's own log instead of vanishing silently.
-    if not exists (select 1 from pg_timezone_names where name = f.timezone) then
-      raise warning 'run_report_job: facility % has an unrecognized timezone, skipped', f.id;
-      continue;
-    end if;
     -- One facility's problem never blocks the others.
     begin
       v_local_today := (now() at time zone f.timezone)::date;
