@@ -26,6 +26,7 @@ import { deliverReceipt } from "../src/print/printMachine";
 import { fakePrinterTransport } from "../src/print/printer";
 import { buildTokenReceipt } from "../src/print/escpos";
 import { DEV_CONTROLS_ENABLED } from "../src/lib/buildMode";
+import { hapticTokenSaved } from "../src/ui/haptics";
 import { entryTimingLine } from "../src/lib/diag";
 import { elapsedFlowMs, startFlowTimer } from "../src/domain/flowTimer";
 
@@ -140,6 +141,8 @@ export default function EntryScreen() {
         const view = tokenViewFor(token, enteredAt, port.config.facilityId);
         if (cancelled) return;
         dispatch({ kind: "writeOk", token: view });
+        // Saved: a short success vibration next to the token screen (OQ-44).
+        hapticTokenSaved();
         port.bump();
         // GATE-10: printing happens AFTER the save; the dev transport fails closed (no BT
         // until OQ-31), so the token screen remains with an honest note — never a claimed print.
