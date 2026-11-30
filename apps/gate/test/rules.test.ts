@@ -25,7 +25,7 @@ import {
   validateShiftClose,
   type ShiftOpenWindow,
 } from "../src/domain/shiftTotals";
-import { validateZoneCount, zoneGap } from "../src/domain/zoneCount";
+import { validateZoneCount, zoneGap, zoneSafetyLimit } from "../src/domain/zoneCount";
 import { zoneReminderTimes } from "../src/notifications/zoneReminders";
 
 import type { Event } from "@pmp/contracts";
@@ -456,31 +456,29 @@ describe("zoneCount (GATE-08 seq 4.3)", () => {
     expect(validateZoneCount(0, 10)).toEqual({ ok: true });
   });
 
-  it("warns but allows above capacity within the 50% safety allowance", () => {
+  it("warns but allows above capacity up to capacity + 50", () => {
     expect(validateZoneCount(12, 10)).toEqual({ ok: true, warning: "ABOVE_CAPACITY" });
-    expect(validateZoneCount(15, 10)).toEqual({ ok: true, warning: "ABOVE_CAPACITY" }); // capacity × 1.5
+    expect(validateZoneCount(60, 10)).toEqual({ ok: true, warning: "ABOVE_CAPACITY" });
+    expect(validateZoneCount(50, 0)).toEqual({ ok: true, warning: "ABOVE_CAPACITY" });
   });
 
-  it("rejects non-integers, negatives and anything beyond capacity + 50%", () => {
-    expect(validateZoneCount(16, 10)).toEqual({ ok: false, issue: "ABOVE_SAFETY_LIMIT" });
+  it("rejects non-integers, negatives and anything beyond capacity + 50", () => {
+    expect(validateZoneCount(61, 10)).toEqual({ ok: false, issue: "ABOVE_SAFETY_LIMIT" });
     expect(validateZoneCount(-1, 10)).toEqual({ ok: false, issue: "NEGATIVE" });
     expect(validateZoneCount(2.5, 10)).toEqual({ ok: false, issue: "NOT_AN_INTEGER" });
     expect(validateZoneCount(5, -2)).toEqual({ ok: false, issue: "INVALID_CAPACITY" });
+    expect(zoneSafetyLimit(10)).toBe(60);
   });
 
-  it("documents the C-rule vs D-table limit conflict explicitly (OQ-43)", () => {
-    // D.8-U2 literal rows for capacity 50: "0 and 50 accepted; 76 warn+confirm; -1, 2.5 rejected".
-    // The C-section's "capacity + 50%" (=75) would reject 76 — impossible under that reading —
-    // so the ABSOLUTE_PLUS_50 mode exists to satisfy the table until OQ-43 is decided.
-    expect(validateZoneCount(76, 50, { safetyLimitMode: "ABSOLUTE_PLUS_50" })).toEqual({
-      ok: true,
-      warning: "ABOVE_CAPACITY",
-    });
-    expect(validateZoneCount(76, 50)).toEqual({ ok: false, issue: "ABOVE_SAFETY_LIMIT" }); // proportional default
-    expect(validateZoneCount(-1, 50)).toEqual({ ok: false, issue: "NEGATIVE" });
-    expect(validateZoneCount(2.5, 50)).toEqual({ ok: false, issue: "NOT_AN_INTEGER" });
+  it("matches the D.8-U2 rows for capacity 50 (OQ-43)", () => {
+    // D.8-U2: "0 and 50 accepted; 76 warn+confirm; -1, 2.5 rejected".
     expect(validateZoneCount(0, 50)).toEqual({ ok: true });
     expect(validateZoneCount(50, 50)).toEqual({ ok: true });
+    expect(validateZoneCount(76, 50)).toEqual({ ok: true, warning: "ABOVE_CAPACITY" });
+    expect(validateZoneCount(100, 50)).toEqual({ ok: true, warning: "ABOVE_CAPACITY" });
+    expect(validateZoneCount(101, 50)).toEqual({ ok: false, issue: "ABOVE_SAFETY_LIMIT" });
+    expect(validateZoneCount(-1, 50)).toEqual({ ok: false, issue: "NEGATIVE" });
+    expect(validateZoneCount(2.5, 50)).toEqual({ ok: false, issue: "NOT_AN_INTEGER" });
   });
 
   it("reports the gap direction and magnitude for the screen and MET-01", () => {

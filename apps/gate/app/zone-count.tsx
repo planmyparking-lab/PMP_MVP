@@ -2,18 +2,14 @@ import { useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 
-import {
-  validateZoneCount,
-  zoneGap,
-  zoneSafetyLimit,
-  ACTIVE_SAFETY_LIMIT_MODE,
-} from "../src/domain/zoneCount";
+import { validateZoneCount, zoneGap, zoneSafetyLimit } from "../src/domain/zoneCount";
 import { findOpenShift } from "../src/domain/shiftTotals";
 import { writeEvent } from "../src/data/writeEvent";
 import { zoneReminderTimes } from "../src/notifications/zoneReminders";
 import { istClockTime } from "../src/domain/istClock";
 import { useOccupancy, useI18n } from "../src/ui/useSyncState";
 import { usePortRequired } from "../src/ui/port";
+import { hapticAboveCapacityConfirm } from "../src/ui/haptics";
 import { BigButton, Field, KVRow, Muted, Note, P, Screen, ToggleRow } from "../src/ui/ui";
 
 /**
@@ -21,8 +17,8 @@ import { BigButton, Field, KVRow, Muted, Note, P, Screen, ToggleRow } from "../s
  * safety limit) → system value + gap → confirm above capacity → review → persist via writeEvent.
  *
  * Honesty notes:
- * - safety limit mode is ABSOLUTE_PLUS_50 (capacity + 50) so the D.8-U2 case (50 cap, 76 counted
- *   → warn + accept) holds; OQ-43 documents the conflict with the proportional reading;
+ * - the safety limit is capacity + 50 (OQ-43), so the D.8-U2 case (50 cap, 76 counted
+ *   → warn + accept) holds;
  * - the ZONE_COUNT payload needs the system value AT COUNT TIME; without an occupancy snapshot
  *   the write is refused (never a fabricated "system" baseline), and above-capacity counts
  *   require the explicit confirm before the save;
@@ -57,11 +53,8 @@ export default function ZoneCountScreen() {
         ? Number(countText.trim())
         : Number.NaN;
   const validation =
-    zone !== null && actual !== null
-      ? validateZoneCount(actual, zone.capacity, {
-          safetyLimitMode: ACTIVE_SAFETY_LIMIT_MODE,
-        })
-      : null;
+    zone !== null && actual !== null ? validateZoneCount(actual, zone.capacity) : null;
+  const safetyLimit = zone === null ? null : zoneSafetyLimit(zone.capacity);
   const gap =
     zone !== null && actual !== null && Number.isInteger(actual) && systemCount !== null
       ? zoneGap(actual, systemCount)
@@ -85,8 +78,10 @@ export default function ZoneCountScreen() {
       return;
     }
     if (validation.warning === "ABOVE_CAPACITY" && !confirmedAbove) {
-      // warn + confirm (above capacity needs a deliberate second action)
+      // warn + confirm (above capacity needs a deliberate second action); the warning vibration
+      // goes with the on-screen note, never instead of it (OQ-44)
       setConfirmedAbove(true);
+      hapticAboveCapacityConfirm();
       return;
     }
     if (systemCount === null) {
@@ -154,7 +149,7 @@ export default function ZoneCountScreen() {
             }}
             inputMode="numeric"
           />
-          <Muted>{`${t("shift.threshold")}: 0…${String(zoneSafetyLimit(zone.capacity, ACTIVE_SAFETY_LIMIT_MODE))}`}</Muted>
+          <Muted>{`${t("shift.threshold")}: 0…${String(safetyLimit)}`}</Muted>
           {validation !== null && !validation.ok && validation.issue === "ABOVE_SAFETY_LIMIT" && (
             <Note tone="danger">{t("zoneCount.aboveSafetyLimit")}</Note>
           )}
