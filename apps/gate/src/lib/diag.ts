@@ -1,5 +1,5 @@
 import { recentLogLines } from "./log";
-import { ACTIVE_SAFETY_LIMIT_MODE } from "../domain/zoneCount";
+import { ZONE_COUNT_BUFFER } from "../domain/zoneCount";
 
 /**
  * Diagnostics blob (GATE-12 sequence 5; T-GATE-12-U3/U2 evidence). The JSON the support person
@@ -48,7 +48,7 @@ export function exitTimingLine(
 export function buildDiagnosticsBlob(fields: DiagnosticsFields): string {
   const payload = {
     ...fields,
-    safetyLimitMode: ACTIVE_SAFETY_LIMIT_MODE,
+    zoneCountBuffer: ZONE_COUNT_BUFFER,
     logs: recentLogLines(100).map((entry) => ({ at: entry.at, line: entry.line })),
   };
   return JSON.stringify(payload);
