@@ -83,7 +83,8 @@ export async function revokeDevice(_prev: ActionState, form: FormData): Promise<
 /**
  * CON-02 (IC-06): set a guard's PIN through `set_staff_pin()` (0015), which validates, salts and hashes it in the
  * database. With `reactivate` the PIN is set first and the guard is switched back on only if that succeeded, so a guard
- * is never active without a PIN the manager just chose. The PIN is read from the form, passed once to the function and
+ * is never active without a PIN the manager just chose. The PIN change is audited as soon as the function succeeds;
+ * the reactivation is audited separately, and only when a row really changed. The PIN is read from the form, passed once to the function and
  * never logged, returned or put in the audit line.
  */
 export async function setGuardPin(_prev: ActionState, form: FormData): Promise<ActionState> {
@@ -112,26 +113,27 @@ export async function setGuardPin(_prev: ActionState, form: FormData): Promise<A
   const { error } = await ctx.supabase.rpc("set_staff_pin", { p_staff_id: staff_id, p_pin: pin });
   if (error) return { ok: false, message: pinRpcError(error.code) };
 
+  // The PIN has changed: record that now, whatever happens to the reactivation below.
+  audit("pin.reset", ctx.session.userId, ctx.facilityId, staff_id);
+
   if (mode === "reactivate") {
-    const { error: activeError } = await ctx.supabase
+    const { data: updated, error: activeError } = await ctx.supabase
       .from("staff")
       .update({ active: true })
       .eq("id", staff_id)
-      .eq("facility_id", ctx.facilityId);
-    if (activeError) {
+      .eq("facility_id", ctx.facilityId)
+      .select("id");
+    if (activeError || !updated || updated.length === 0) {
+      // The PIN was saved, so the page still needs a refresh.
+      revalidatePath("/devices");
       return {
         ok: false,
         message: "The new PIN was saved, but the guard could not be reactivated. Try again.",
       };
     }
+    audit("staff.reactivated", ctx.session.userId, ctx.facilityId, staff_id);
   }
 
-  audit(
-    mode === "reactivate" ? "staff.reactivated" : "pin.reset",
-    ctx.session.userId,
-    ctx.facilityId,
-    staff_id,
-  );
   revalidatePath("/devices");
   return {
     ok: true,

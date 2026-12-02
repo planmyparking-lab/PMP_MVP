@@ -288,6 +288,58 @@ describe("setGuardPin", () => {
     expect(state.calls.some((c) => c[0] === "rpc")).toBe(false);
   });
 
+  it("does not report success when the reactivation matched no row, but still audits the PIN change", async () => {
+    const spy = vi.spyOn(console, "info").mockImplementation(() => {});
+    // The staff lookup (first query) finds the guard; the reactivation update then matches nothing.
+    let n = 0;
+    Object.defineProperty(state, "result", {
+      configurable: true,
+      get: () => (++n === 1 ? { data: [{ id: STAFF }], error: null } : { data: [], error: null }),
+      set: () => {},
+    });
+    const r = await setGuardPin(ACTION_IDLE, pinForm({ mode: "reactivate" }));
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("could not be reactivated");
+    expect(state.calls).toContainEqual([
+      "rpc",
+      "set_staff_pin",
+      { p_staff_id: STAFF, p_pin: "4826" },
+    ]);
+    const events = spy.mock.calls.map((c) => JSON.parse(c[0] as string).event);
+    expect(events).toEqual(["pin.reset"]);
+    expect(revalidatePath).toHaveBeenCalledWith("/devices");
+    spy.mockRestore();
+  });
+
+  it("audits the PIN change when the reactivation update errors, and reactivation separately on success", async () => {
+    const spy = vi.spyOn(console, "info").mockImplementation(() => {});
+    let n = 0;
+    Object.defineProperty(state, "result", {
+      configurable: true,
+      get: () =>
+        ++n === 1
+          ? { data: [{ id: STAFF }], error: null }
+          : { data: null, error: { code: "42501", message: "denied" } },
+      set: () => {},
+    });
+    const failed = await setGuardPin(ACTION_IDLE, pinForm({ mode: "reactivate" }));
+    expect(failed.ok).toBe(false);
+    expect(spy.mock.calls.map((c) => JSON.parse(c[0] as string).event)).toEqual(["pin.reset"]);
+
+    spy.mockClear();
+    Object.defineProperty(state, "result", {
+      configurable: true,
+      writable: true,
+      value: { data: [{ id: "x" }], error: null },
+    });
+    expect((await setGuardPin(ACTION_IDLE, pinForm({ mode: "reactivate" }))).ok).toBe(true);
+    expect(spy.mock.calls.map((c) => JSON.parse(c[0] as string).event)).toEqual([
+      "pin.reset",
+      "staff.reactivated",
+    ]);
+    spy.mockRestore();
+  });
+
   it("keeps the PIN out of the audit log", async () => {
     const spy = vi.spyOn(console, "info").mockImplementation(() => {});
     await setGuardPin(ACTION_IDLE, pinForm());
