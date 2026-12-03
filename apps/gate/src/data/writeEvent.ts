@@ -37,8 +37,9 @@ import { formatEventIssues } from "./eventIssues";
  * Attribution: facility_id and staff_id come from WriteDeps (the port wires the dev config and
  * the logged-in session). An unresolved device id or staff id fails IC-01 validation CLOSED —
  * writes are refused rather than retried under a rotating identity. `source` is LIVE for gate
- * actions; PAPER_BACKFILL stays restricted to the GATE-11 flow (which remains blocked on the
- * still-missing `recorded_at`/paper-time field — see backfill.ts).
+ * actions. PAPER_BACKFILL is reachable only through the optional `BackfillProvenance` argument
+ * (GATE-11, OQ-42 resolved): the event then carries the paper time as `device_time` and the
+ * keying time as `recorded_at`, so a backfilled event can never pass for a live one.
  */
 
 /** Envelope schema version stamped on every event (IC-01 base uses a positive int; SQL parity). */
@@ -118,11 +119,34 @@ export class WriteRuleError extends Error {
   }
 }
 
+/**
+ * Marks a write as a paper-sheet backfill (GATE-11 rule 2). `paperTimeIso` is when the stay
+ * really happened on the paper sheet; it becomes `device_time`, and `recorded_at` is stamped
+ * from the injected clock (when the guard keyed it in). A paper time that is not a valid instant
+ * or lies in the future is refused here as well, whatever the screen already checked.
+ */
+export type BackfillProvenance = { paperTimeIso: string };
+
+function provenanceProblem(deps: WriteDeps, provenance: BackfillProvenance | undefined) {
+  if (provenance === undefined) return null;
+  const paper = Date.parse(provenance.paperTimeIso);
+  const now = Date.parse(deps.now());
+  if (Number.isNaN(paper) || Number.isNaN(now)) return "backfill paper time is not a valid instant";
+  if (paper > now) return "backfill paper time is in the future";
+  return null;
+}
+
 export type StampResult = { ok: true; event: Event } | { ok: false; detail: string };
 
 /** Stamp the envelope and validate against IC-01 with the contracts parser (the single authority
  * the sync package also enforces on ingest — no ad-hoc re-implementation here). */
-export function stampAndValidate(deps: WriteDeps, draft: EventDraft): StampResult {
+export function stampAndValidate(
+  deps: WriteDeps,
+  draft: EventDraft,
+  provenance?: BackfillProvenance,
+): StampResult {
+  const problem = provenanceProblem(deps, provenance);
+  if (problem !== null) return { ok: false, detail: problem };
   const id = (deps.generateId ?? defaultUuidV7)();
   const isSessionEvent =
     draft.type === "ENTRY" ||
@@ -135,8 +159,9 @@ export function stampAndValidate(deps: WriteDeps, draft: EventDraft): StampResul
     facility_id: deps.facilityId,
     device_id: deps.deviceId,
     staff_id: deps.staffId,
-    device_time: deps.now(),
-    source: "LIVE",
+    device_time: provenance === undefined ? deps.now() : provenance.paperTimeIso,
+    ...(provenance === undefined ? {} : { recorded_at: deps.now() }),
+    source: provenance === undefined ? "LIVE" : "PAPER_BACKFILL",
     schema_version: SCHEMA_VERSION,
     session_id: isSessionEvent ? draft.session_id : null,
     payload:
@@ -160,8 +185,12 @@ export function stampAndValidate(deps: WriteDeps, draft: EventDraft): StampResul
 }
 
 /** Validate, stamp, delegate — one action, one transaction (C.0 rule 1). */
-export async function writeEvent(deps: WriteDeps, draft: EventDraft): Promise<Event> {
-  const stamped = stampAndValidate(deps, draft);
+export async function writeEvent(
+  deps: WriteDeps,
+  draft: EventDraft,
+  provenance?: BackfillProvenance,
+): Promise<Event> {
+  const stamped = stampAndValidate(deps, draft, provenance);
   if (!stamped.ok) {
     throw new WriteRuleError(
       "VALIDATION",
@@ -207,7 +236,11 @@ export type ExitBundle = {
  *   T-GATE-04-U1  — attestation true exactly on the UPI path, amount equals fare for CASH/UPI,
  *                   zero for PASS/WAIVED.
  */
-export async function writeExit(deps: WriteDeps, bundle: ExitBundle): Promise<Event[]> {
+export async function writeExit(
+  deps: WriteDeps,
+  bundle: ExitBundle,
+  provenance?: BackfillProvenance,
+): Promise<Event[]> {
   const existing = await deps.readEvents();
   const priorExit = exitEventForSession(existing, bundle.sessionId);
   if (priorExit) {
@@ -222,16 +255,20 @@ export async function writeExit(deps: WriteDeps, bundle: ExitBundle): Promise<Ev
   }
 
   const stamped: Event[] = [];
-  const exitSt = stampAndValidate(deps, {
-    type: "EXIT",
-    session_id: bundle.sessionId,
-    payload: {
-      fare_paise: bundle.farePaise,
-      exit_method: bundle.exitMethod,
-      tariff_id: bundle.tariffId,
-      tariff_version: bundle.tariffVersion,
+  const exitSt = stampAndValidate(
+    deps,
+    {
+      type: "EXIT",
+      session_id: bundle.sessionId,
+      payload: {
+        fare_paise: bundle.farePaise,
+        exit_method: bundle.exitMethod,
+        tariff_id: bundle.tariffId,
+        tariff_version: bundle.tariffVersion,
+      },
     },
-  });
+    provenance,
+  );
   if (!exitSt.ok)
     throw new WriteRuleError("VALIDATION", `EXIT rejected (${exitSt.detail})`, exitSt.detail);
   stamped.push(exitSt.event);
@@ -245,13 +282,17 @@ export async function writeExit(deps: WriteDeps, bundle: ExitBundle): Promise<Ev
     if (!ruleCheck.ok) {
       throw new WriteRuleError("OVERRIDE_RULES", `override rejected (${ruleCheck.issue})`);
     }
-    const overrideSt = stampAndValidate(deps, {
-      type: "OVERRIDE",
-      session_id: bundle.sessionId,
-      target_event_id: bundle.override.target_event_id,
-      reason_code: bundle.override.reason_code,
-      note: bundle.override.note,
-    });
+    const overrideSt = stampAndValidate(
+      deps,
+      {
+        type: "OVERRIDE",
+        session_id: bundle.sessionId,
+        target_event_id: bundle.override.target_event_id,
+        reason_code: bundle.override.reason_code,
+        note: bundle.override.note,
+      },
+      provenance,
+    );
     if (!overrideSt.ok) {
       throw new WriteRuleError(
         "VALIDATION",
@@ -272,15 +313,19 @@ export async function writeExit(deps: WriteDeps, bundle: ExitBundle): Promise<Ev
     if (!attestationCheck.ok) {
       throw new WriteRuleError("VALIDATION", `PAYMENT ${mode}: ${attestationCheck.reason}`);
     }
-    const paymentSt = stampAndValidate(deps, {
-      type: "PAYMENT",
-      session_id: bundle.sessionId,
-      payload: {
-        mode,
-        amount_paise: amountPaise,
-        upi_attested: mode === "UPI",
+    const paymentSt = stampAndValidate(
+      deps,
+      {
+        type: "PAYMENT",
+        session_id: bundle.sessionId,
+        payload: {
+          mode,
+          amount_paise: amountPaise,
+          upi_attested: mode === "UPI",
+        },
       },
-    });
+      provenance,
+    );
     if (!paymentSt.ok) {
       throw new WriteRuleError(
         "VALIDATION",
