@@ -4,16 +4,20 @@
 -- attempts, back-off and the delivered list without a network. The real HTTP call is not exercised. The Edge Function logic is tested in
 -- supabase/functions/send_report_email/reportJob.test.mjs. The transaction is rolled back.
 begin;
-select plan(48);
+select plan(49);
 
 insert into public.organizations (id, name) values ('00000000-0000-0000-0000-00000000000f', 'Org');
 insert into public.facilities (id, org_id, name, timezone, slot_count) values
   ('00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-00000000000f', 'F1', 'Asia/Kolkata', 10),
-  ('00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-00000000000f', 'F2', 'Asia/Kolkata', 10);
+  ('00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-00000000000f', 'F2', 'Asia/Kolkata', 10),
+  -- facilities.timezone is free text, never validated against the IANA list (OQ-73 point 7): F3 has a name that is
+  -- not a real zone, to prove a bad timezone neither crashes run_report_job nor blocks F1/F2.
+  ('00000000-0000-0000-0000-0000000000f3', '00000000-0000-0000-0000-00000000000f', 'F3', 'Not/AZone', 10);
 insert into public.report_recipients (facility_id, email, cadence) values
   ('00000000-0000-0000-0000-0000000000f1', 'owner@example.test', 'daily'),
   ('00000000-0000-0000-0000-0000000000f1', 'owner@example.test', 'weekly'),
-  ('00000000-0000-0000-0000-0000000000f1', 'owner@example.test', 'monthly');
+  ('00000000-0000-0000-0000-0000000000f1', 'owner@example.test', 'monthly'),
+  ('00000000-0000-0000-0000-0000000000f3', 'owner@example.test', 'daily');
 
 -- structure and privileges
 select has_table('public', 'report_recipients', 'report_recipients exists');
@@ -55,6 +59,11 @@ select is((select status from public.job_runs where job = 'daily_report' and fac
   'skipped', 'F2 has no recipient and is recorded skipped');
 select is((select detail ->> 'reason' from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f2'),
   'no_recipients', 'with the reason');
+
+-- F3's unrecognized timezone is skipped cleanly: no row (there is no period to record one against), and it does not
+-- stop F1 or F2 from being processed in the same call (already proved above: both have their expected rows).
+select is((select count(*)::int from public.job_runs where facility_id = '00000000-0000-0000-0000-0000000000f3'), 0,
+  'a facility with an unrecognized timezone gets no job_runs row');
 
 -- the period is the day that has just ended, in the facility's own timezone
 select is((select period_start from public.job_runs where job = 'daily_report' and facility_id = '00000000-0000-0000-0000-0000000000f1'),
