@@ -24,14 +24,14 @@ Added when new advisories (published 27 Oct 2026) made `pnpm audit` fail. Each o
 
 Widened on 3 Dec 2026, when four new advisories made `pnpm audit` fail again on PR #95's `audit` job (unrelated to that PR's own diff, which only touched a migration and this doc):
 
-| Override                               | Fixes                                                                         | Comes from                                              |
-| --------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| `node-forge@<1.4.4` to 1.4.4 (was <1.4.3 to 1.4.3) | GHSA-w73w-hhm4-q25p (RSA multi-prime keys misread as two-prime)   | `apps/gate > expo > @expo/cli`                           |
-| `minimatch@>=7.0.0 <11.0.8` to 11.0.8 (was <11.0.1 to 11.0.1) | GHSA-cf2h-pxjq-68xw (quadratic compile time), GHSA-c859-jr93-m5j4 (`escape()` output mismatch) | `typescript-eslint`           |
-| `glob@>=9.0.0 <14.0.6` to 14.0.6 (was <14.0.2 to 14.0.2) | GHSA-qxr8-q827-836c (`ignore` pattern braceExpandMax limit)              | `apps/gate > expo > @expo/cli`                           |
-| `cross-spawn@>=7.0.0 <7.1.0` to 7.1.0   | GHSA-ghv9-86vm-4v8m (Windows command injection spawning batch files, critical) | `eslint`                                                  |
-| `ws@>=7.0.0 <7.5.14` to 7.5.14          | GHSA-37g9-w4hg-h9qr (unbounded automatic pong memory exhaustion)              | `apps/gate > expo > @expo/cli > @react-native/dev-middleware` |
-| `ws@>=8.0.0 <8.23.0` to 8.23.0          | GHSA-37g9-w4hg-h9qr (same advisory, the 8.x line)                             | `apps/console > puppeteer-core`                           |
-| `terser@>=5.0.0 <5.51.3` to 5.51.3      | GHSA-6jpm-p5cq-9q44 (sourcemap `sourcesContent` leaks input source)           | `vitest > vite`                                           |
+| Override                                                      | Fixes                                                                                          | Comes from                                                    |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `node-forge@<1.4.4` to 1.4.4 (was <1.4.3 to 1.4.3)            | GHSA-w73w-hhm4-q25p (RSA multi-prime keys misread as two-prime)                                | `apps/gate > expo > @expo/cli`                                |
+| `minimatch@>=7.0.0 <11.0.8` to 11.0.8 (was <11.0.1 to 11.0.1) | GHSA-cf2h-pxjq-68xw (quadratic compile time), GHSA-c859-jr93-m5j4 (`escape()` output mismatch) | `typescript-eslint`                                           |
+| `glob@>=9.0.0 <14.0.6` to 14.0.6 (was <14.0.2 to 14.0.2)      | GHSA-qxr8-q827-836c (`ignore` pattern braceExpandMax limit)                                    | `apps/gate > expo > @expo/cli`                                |
+| `cross-spawn@>=7.0.0 <7.1.0` to 7.1.0                         | GHSA-ghv9-86vm-4v8m (Windows command injection spawning batch files, critical)                 | `eslint`                                                      |
+| `ws@>=7.0.0 <7.5.14` to 7.5.14                                | GHSA-37g9-w4hg-h9qr (unbounded automatic pong memory exhaustion)                               | `apps/gate > expo > @expo/cli > @react-native/dev-middleware` |
+| `ws@>=8.0.0 <8.23.0` to 8.23.0                                | GHSA-37g9-w4hg-h9qr (same advisory, the 8.x line)                                              | `apps/console > puppeteer-core`                               |
+| `terser@>=5.0.0 <5.51.3` to 5.51.3                            | GHSA-6jpm-p5cq-9q44 (sourcemap `sourcesContent` leaks input source)                            | `vitest > vite`                                               |
 
 Remove an override once the parent package depends on a patched version on its own.
