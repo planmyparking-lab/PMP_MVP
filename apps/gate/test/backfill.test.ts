@@ -12,8 +12,8 @@ import type { OpenSessionRecord } from "../src/domain/findOpenSession";
 /**
  * Paper-backfill rules (T-GATE-11 style): HH:MM resolution ("most recent past instant"), the
  * future/24h time gate (D.11), the typed-amount-means-reason rule (D.11-N1), and the ±10 minute
- * duplicate warning (D.11-U2). The write stays blocked until the IC-01 contract supports
- * backfill provenance — no event is asserted.
+ * duplicate warning (D.11-U2). The write path (provenance, planners, FakeSync round trip) is
+ * tested in backfillWrite.test.ts.
  */
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -114,37 +114,54 @@ describe("isOlderThan24h", () => {
   });
 });
 
-describe("validateBackfillExit (D.11-N1: typed amount needs a reason)", () => {
-  it("requires mode, then amount, then reason", () => {
+describe("validateBackfillExit (D.11-N1: a typed amount needs a reason)", () => {
+  it("requires the mode first", () => {
     expect(validateBackfillExit({ mode: null, amountPaise: null, reasonCode: null })).toEqual({
       ok: false,
       issue: "MODE_REQUIRED",
     });
+  });
+
+  it("treats no typed amount as 'let the fare engine price it' (sheet rule 7)", () => {
     expect(validateBackfillExit({ mode: "CASH", amountPaise: null, reasonCode: null })).toEqual({
-      ok: false,
-      issue: "AMOUNT_REQUIRED",
-    });
-    expect(validateBackfillExit({ mode: "CASH", amountPaise: 10.5, reasonCode: null })).toEqual({
-      ok: false,
-      issue: "AMOUNT_INVALID",
-    });
-    expect(validateBackfillExit({ mode: "UPI", amountPaise: -1, reasonCode: null })).toEqual({
-      ok: false,
-      issue: "AMOUNT_INVALID",
-    });
-    expect(validateBackfillExit({ mode: "CASH", amountPaise: 15000, reasonCode: "" })).toEqual({
-      ok: false,
-      issue: "REASON_REQUIRED",
+      ok: true,
     });
   });
 
-  it("accepts a complete draft; zero needs no reason", () => {
+  it("rejects an amount that is not a non-negative whole number of paise", () => {
+    expect(validateBackfillExit({ mode: "CASH", amountPaise: 10.5, reasonCode: "X" })).toEqual({
+      ok: false,
+      issue: "AMOUNT_INVALID",
+    });
+    expect(validateBackfillExit({ mode: "UPI", amountPaise: -1, reasonCode: "X" })).toEqual({
+      ok: false,
+      issue: "AMOUNT_INVALID",
+    });
+    expect(validateBackfillExit({ mode: "UPI", amountPaise: Number.NaN, reasonCode: "X" })).toEqual(
+      {
+        ok: false,
+        issue: "AMOUNT_INVALID",
+      },
+    );
+  });
+
+  it("requires a reason for ANY typed amount, including a typed zero", () => {
+    for (const amountPaise of [15000, 0]) {
+      expect(validateBackfillExit({ mode: "CASH", amountPaise, reasonCode: "" })).toEqual({
+        ok: false,
+        issue: "REASON_REQUIRED",
+      });
+      expect(validateBackfillExit({ mode: "CASH", amountPaise, reasonCode: null })).toEqual({
+        ok: false,
+        issue: "REASON_REQUIRED",
+      });
+    }
+  });
+
+  it("accepts a complete typed draft", () => {
     expect(
       validateBackfillExit({ mode: "UPI", amountPaise: 23000, reasonCode: "MISREAD_NUMBER" }),
     ).toEqual({ ok: true });
-    expect(validateBackfillExit({ mode: "CASH", amountPaise: 0, reasonCode: null })).toEqual({
-      ok: true,
-    });
   });
 });
 

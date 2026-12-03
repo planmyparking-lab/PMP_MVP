@@ -6,6 +6,7 @@ import { findOpenShift } from "../src/domain/shiftTotals";
 import { humanizeAgeMs } from "../src/domain/paise";
 import { istClockTime } from "../src/domain/istClock";
 import { istDateString } from "@pmp/domain";
+import { countBackfilled } from "../src/domain/backfill";
 import { buildDiagnosticsBlob } from "../src/lib/diag";
 import { configIssues } from "../src/data/appConfig";
 import { addLogLine } from "../src/lib/log";
@@ -37,6 +38,7 @@ export default function StatusScreen() {
 
   const events = port.readEvents();
   const openShift = port.deviceId === null ? null : findOpenShift(events, port.deviceId);
+  const backfilled = countBackfilled(events, new Date().toISOString());
   const parity = translationParity();
   const issues = configIssues(port.config, new Date().toISOString());
 
@@ -60,6 +62,7 @@ export default function StatusScreen() {
       online: health?.online ?? false,
       quarantinedCount: health?.quarantinedCount ?? 0,
       syncBlocked: health?.syncBlocked ?? false,
+      backfilledLast24h: backfilled,
       generatedAt: new Date().toISOString(),
     });
     try {
@@ -80,6 +83,7 @@ export default function StatusScreen() {
         value={humanizeAgeMs(health?.oldestUnsyncedAgeMs ?? 0)}
       />
       <KVRow label={t("status.events")} value={String(events.length)} />
+      <KVRow label={t("status.backfilled")} value={t("status.backfilledValue", backfilled)} />
       <KVRow
         label={t("status.currentShift")}
         value={
