@@ -5,13 +5,23 @@
 // from the server is refused outright, never applied partially.
 import { z } from "zod";
 
+/** An `updated_at` value, as `stableCursor()` (pull.ts) and the cursor comparison on the server both need it:
+ * parseable by `Date.parse()`, never an arbitrary string. Without this a row with `updated_at: "garbage"` would
+ * pass `z.string()` and then make `Date.parse(row.updated_at) > floorMs` evaluate to `false` (NaN compares false
+ * against anything), which `stableCursor()` reads as "old enough" -- silently storing an unparseable value as the
+ * next cursor, then sending it back to the server on the next sync (Akanksha's review on #96). Rejected here, at
+ * the schema boundary, so an invalid row never reaches `stableCursor()` at all. */
+const Timestamp = z
+  .string()
+  .refine((s) => !Number.isNaN(Date.parse(s)), { message: "must be a parseable timestamp" });
+
 export const FacilityRow = z.object({
   id: z.string(),
   org_id: z.string(),
   name: z.string(),
   timezone: z.string(),
   slot_count: z.number().int().nonnegative(),
-  updated_at: z.string(),
+  updated_at: Timestamp,
 });
 export type FacilityRow = z.infer<typeof FacilityRow>;
 
@@ -21,7 +31,7 @@ export const ZoneRow = z.object({
   name: z.string(),
   capacity: z.number().int().nonnegative(),
   vehicle_class: z.string(),
-  updated_at: z.string(),
+  updated_at: Timestamp,
 });
 export type ZoneRow = z.infer<typeof ZoneRow>;
 
@@ -33,7 +43,7 @@ export const TariffRow = z.object({
   // comment on this column says the same about the stored JSON.
   rule_json: z.unknown(),
   effective_from: z.string(),
-  updated_at: z.string(),
+  updated_at: Timestamp,
 });
 export type TariffRow = z.infer<typeof TariffRow>;
 
@@ -43,12 +53,12 @@ export const PassRow = z.object({
   vehicle_no: z.string(),
   valid_to: z.string(),
   dues: z.number().int().nonnegative(), // integer paise
-  updated_at: z.string(),
+  updated_at: Timestamp,
 });
 export type PassRow = z.infer<typeof PassRow>;
 
 // staff_for_device (IC-06), never the base staff table: pin_hash/pin_salt are opaque to this package, read only by
-// the gate app's pinAuth. A deactivation updates the row's own updated_at (migration 0018's trigger), so a later
+// the gate app's pinAuth. A deactivation updates the row's own updated_at (migration 0019's trigger), so a later
 // cursor pull sees it with active: false (OQ-76, resolved) -- pinAuth already fails closed on that field.
 export const StaffRow = z.object({
   id: z.string(),
@@ -56,7 +66,7 @@ export const StaffRow = z.object({
   pin_hash: z.string(),
   pin_salt: z.string(),
   active: z.boolean(),
-  updated_at: z.string(),
+  updated_at: Timestamp,
 });
 export type StaffRow = z.infer<typeof StaffRow>;
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CURSOR_SAFETY_MARGIN_MS,
   getConfig,
+  isInitialSyncComplete,
   stableCursor,
   syncConfig,
   type ConfigCursor,
@@ -149,6 +150,13 @@ describe("stableCursor", () => {
       { updated_at: "2026-10-01T00:00:00.000Z", id: "b" },
     ];
     expect(stableCursor(rows, NOW)).toEqual({ updatedAt: "2026-10-01T00:00:00.000Z", id: "b" });
+  });
+
+  it("throws rather than silently accepting an unparseable updated_at as stable (Akanksha's review on #96)", () => {
+    // NaN (what Date.parse("garbage") returns) compares false against anything, including `> floorMs` -- a row
+    // like this would otherwise fall through to "stable" and get stored as the next cursor.
+    const rows = [{ updated_at: "garbage", id: "a" }];
+    expect(() => stableCursor(rows, NOW)).toThrow(/unparseable updated_at/);
   });
 });
 
@@ -356,5 +364,35 @@ describe("getConfig", () => {
       kind: "READY",
       rows: [facilityRow("2026-10-01T00:00:00.000Z")],
     });
+  });
+});
+
+describe("isInitialSyncComplete", () => {
+  // The caller-facing name for "did this syncConfig() call finish every table and open_sessions" (Akanksha's
+  // review on #96, connected to PR #103): a per-table READY check is not equivalent to this, by design (each
+  // table is independently resumable), so a caller deciding whether a device may start working offline must use
+  // this function, never a per-table getConfig() check.
+  it("is true only for a SYNCED outcome", () => {
+    expect(isInitialSyncComplete({ kind: "SYNCED", tables: {}, openSessions: 0 })).toBe(true);
+  });
+
+  it("is false for INVALID_ROWS and FAILED outcomes", () => {
+    expect(isInitialSyncComplete({ kind: "INVALID_ROWS", table: "facilities", issues: [] })).toBe(
+      false,
+    );
+    expect(isInitialSyncComplete({ kind: "FAILED", error: new Error("x") })).toBe(false);
+  });
+
+  it("agrees with the real outcome of a sync that fails partway through", async () => {
+    const store = new MemoryStore();
+    const transport = new FakeTransport(
+      { facilities: [facilityRow("2026-10-01T00:00:00.000Z")], zones: [] },
+      [],
+      "zones",
+    );
+    const outcome = await syncConfig(transport, store);
+    // facilities finished (its own table is READY), but the whole sync did not.
+    expect(await getConfig(store, "facilities")).toMatchObject({ kind: "READY" });
+    expect(isInitialSyncComplete(outcome)).toBe(false);
   });
 });

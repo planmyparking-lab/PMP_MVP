@@ -104,4 +104,14 @@ describe("config row parsers", () => {
   it("CONFIG_PARSERS has exactly one entry per CONFIG_TABLES name", () => {
     expect(Object.keys(CONFIG_PARSERS).sort()).toEqual([...CONFIG_TABLES].sort());
   });
+
+  it("rejects an unparseable updated_at on every row kind, by name (Akanksha's review on #96)", () => {
+    // "garbage" passed z.string() before this fix, then made stableCursor()'s `Date.parse(...) > floorMs` compare
+    // NaN against a number (always false), silently treating it as "old enough" and storing it as the next cursor.
+    const bad = parseFacilities([{ ...facility, updated_at: "garbage" }]);
+    expect(bad.ok).toBe(false);
+    if (bad.ok) throw new Error("expected failure");
+    expect(bad.issues[0]!.path).toEqual([0, "updated_at"]);
+    expect(bad.issues[0]!.message).toMatch(/parseable timestamp/);
+  });
 });

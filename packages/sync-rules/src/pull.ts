@@ -70,6 +70,25 @@ export type SyncOutcome =
   | { kind: "INVALID_ROWS"; table: ConfigTable | "open_sessions"; issues: unknown }
   | { kind: "FAILED"; error: unknown };
 
+/** Whether a single `syncConfig()` call ran to full completion: every `CONFIG_TABLES` entry synced at least one
+ * page (even an empty one) AND `open_sessions` was replaced. `syncConfig()` already only returns `kind: "SYNCED"`
+ * once every one of those has happened -- it returns `INVALID_ROWS` or `FAILED` immediately otherwise, before
+ * reaching that line -- so this is a thin, explicit name for `outcome.kind === "SYNCED"`, not new logic.
+ *
+ * It exists because a caller deciding "has this device finished its first sync" must use THIS, never "does
+ * `getConfig()` report READY for table X" (or for a few of them): each table's own NOT_YET_SYNCED/READY state is
+ * independently resumable by design (syncConfig's own comment on why a partial sync is always safe to resume --
+ * that independence is the point), so checking only one or a few tables can read "ready" while the device has
+ * never actually completed a first sync at all. A partially completed first sync must never be treated as fully
+ * READY (Akanksha's review on #96; the gate-side wiring that decides when a device may start working offline is
+ * PR #103, stacked on this one -- flagged there as OQ-78 so that PR's own "is the device ready" check is built on
+ * this, not inferred per-table). */
+export function isInitialSyncComplete(
+  outcome: SyncOutcome,
+): outcome is Extract<SyncOutcome, { kind: "SYNCED" }> {
+  return outcome.kind === "SYNCED";
+}
+
 /** How long a config-table transaction is assumed to stay open at most, before its row is guaranteed visible to a
  * later reader. A clock_timestamp() value is stamped when the row's own INSERT or UPDATE statement runs, not when
  * its transaction commits, so a slow transaction (started, and so timestamped, before a faster concurrent one) can
@@ -106,7 +125,18 @@ export function stableCursor(
   const floorMs = serverNowMs - marginMs;
   let result: ConfigCursor | undefined;
   for (const row of rows) {
-    if (Date.parse(row.updated_at) > floorMs) break; // ascending order: nothing after this is stable either
+    const rowMs = Date.parse(row.updated_at);
+    // NaN (an unparseable updated_at) compares false against anything, including `> floorMs` -- never falling into
+    // the branch below is how an invalid value would otherwise be silently treated as "old enough" and stored as
+    // the next cursor (Akanksha's review on #96). schema.ts's Timestamp refinement already rejects this at parse
+    // time, before a row ever reaches here; this is a second, explicit check so a bug or a future caller that
+    // skips that schema can never produce the same silent failure.
+    if (Number.isNaN(rowMs)) {
+      throw new Error(
+        `stableCursor: row ${row.id} has an unparseable updated_at: ${JSON.stringify(row.updated_at)}`,
+      );
+    }
+    if (rowMs > floorMs) break; // ascending order: nothing after this is stable either
     result = { updatedAt: row.updated_at, id: row.id };
   }
   return result;
