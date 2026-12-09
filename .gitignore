@@ -27,3 +27,7 @@ next-env.d.ts
 
 # load test device tokens are secrets (tools/load/README.md)
 tools/load/devices*.json
+
+# simulation run artifacts (SYNC-07): generated per run, not source
+tools/sim/reports/*.json
+tools/sim/reports/*.txt
