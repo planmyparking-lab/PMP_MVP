@@ -223,10 +223,12 @@ describe("CON-02 credential actions", () => {
     heartbeats: { state: "absent" },
   } as unknown as FacilityLive;
 
-  it("offers Revoke only for active phones, Deactivate for active guards, and explains Reactivate", () => {
+  it("offers Revoke only for active phones, Deactivate for active guards, and offers Set PIN and Reactivate", () => {
     const html = renderToStaticMarkup(<LiveDevices live={live} />);
     expect(html.match(/>Revoke</g)?.length).toBe(1);
     expect(html.match(/>Deactivate</g)?.length).toBe(1);
-    expect(html).toContain("Reactivate. Unavailable: Reactivating a guard needs a new PIN");
+    expect(html.match(/>Set PIN</g)?.length).toBe(1);
+    expect(html.match(/>Reactivate</g)?.length).toBe(1);
+    expect(html).not.toContain("Unavailable: Reactivating");
   });
 });
