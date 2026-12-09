@@ -3,7 +3,7 @@
 Expo (React Native) app with **expo-router** (entry: `expo-router/entry`, URL scheme
 `parkosgate`). Screens under `app/` implement the flows in `docs/team/member-02-nikhil.md`
 (GATE-01..12): entry token, exit/payment, pass lookup, zone counts, shift open/close, paper
-backfill (validation only), overrides, device login/enrollment, printer settings, status.
+paper backfill, overrides, device login/enrollment, printer settings, status.
 
 ## Dev-mode honesty (read before judging the app)
 
@@ -25,9 +25,11 @@ The app runs a labeled **DEV_FAKE** runtime until the sync client lands:
   actions remain blocked until the persisted lockout record is read and validated; SecureStore
   read, corruption, and write failures fail closed, with an explicit retry for recoverable
   store errors.
-- Paper backfill **never writes** (GATE-11): the event contract has no backfill `source` flag
-  yet, so a persisted event would be indistinguishable from a live one. The screen
-  validates full drafts and shows the blocked panel citing the contract gap.
+- Paper backfill (GATE-11) writes through `writeEvent`/`writeExit` with `source = PAPER_BACKFILL`,
+  the paper time as `device_time` and the keying time as `recorded_at` (OQ-42, resolved). A paper
+  exit is priced by the fare engine unless an amount is typed (a typed amount needs a reason),
+  and it needs its entry on this phone. In this DEV runtime the events go to the in-memory
+  `FakeSync`; nothing has been run on a phone or synced to a database.
 - Zone counts and shift close are persisted through `writeEvent` (IC-01 now has the
   `ZONE_COUNT` and `SHIFT_CLOSE` payloads). In this DEV runtime they go to the in-memory
   `FakeSync`, not to a database.
