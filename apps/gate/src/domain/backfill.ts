@@ -1,5 +1,9 @@
+import type { Event, ReasonCode, Tariff } from "@pmp/contracts";
+
+import { resolveFare } from "./exitFlow";
+import { validateOverrideInput } from "./override";
 import { normalizeVehicleNo } from "./plates";
-import { SHORT_CODE_PATTERN } from "./token";
+import { SHORT_CODE_PATTERN, defaultUuidV7, generateToken, normalizeShortCode } from "./token";
 import type { OpenSessionRecord } from "./findOpenSession";
 
 /**
@@ -20,10 +24,13 @@ import type { OpenSessionRecord } from "./findOpenSession";
  * the paper time triggers a warning (never a hard block — cross-device events are not readable
  * locally yet; this check covers what this device demonstrably knows).
  *
- * NOTE (remaining contracts gap): the merged IC-01 envelope now carries `source = PAPER_BACKFILL`,
- * but there is still no `recorded_at` (paper-time provenance) field, so persisting is withheld:
- * drafts validated here would otherwise look identical to live-written events. The screen keeps
- * the explicit blocked panel until the `recorded_at` decision lands (GATE-11, OQ-42).
+ * Provenance (OQ-42, resolved): the IC-01 envelope carries `source = PAPER_BACKFILL` and an
+ * optional `recorded_at`. A backfilled event takes the PAPER time as `device_time` and the keying
+ * time as `recorded_at` (`BackfillProvenance` in data/writeEvent.ts), so it can never look like a
+ * live one. This module only decides WHAT may be written; the stamping lives in writeEvent.
+ *
+ * Fare rule (sheet rule 7): an exit is priced by the fare engine from the paper times unless an
+ * amount is typed; any typed amount (even zero) needs a reason code.
  */
 
 const DUPLICATE_WINDOW_MINUTES = 10;
@@ -91,18 +98,13 @@ export function isOlderThan24h(paperTimeIso: string, nowIso: string): boolean {
 export type BackfillExitMode = "CASH" | "UPI";
 
 export type BackfillExitValidation =
-  | { ok: true }
-  | {
-      ok: false;
-      issue: "MODE_REQUIRED" | "AMOUNT_REQUIRED" | "AMOUNT_INVALID" | "REASON_REQUIRED";
-    };
+  { ok: true } | { ok: false; issue: "MODE_REQUIRED" | "AMOUNT_INVALID" | "REASON_REQUIRED" };
 
 /**
- * Paper-exit draft validation. mode defaults to null ("not chosen yet"). An amount typed as an
- * integer paise value is fine for CASH/UPI; any positive typed amount REQUIRES `reasonCode`
- * (any fixed reason string passes here; the exact-code semantics are re-validated against
- * validateOverrideInput when the events become writable, so a locally-passing reason can never
- * be silently accepted twice).
+ * Paper-exit draft validation (D.11-N1). `amountPaise === null` means "no typed amount": the fare
+ * engine prices the stay. A typed amount must be a non-negative integer of paise and ALWAYS needs
+ * a reason (including a typed zero, which is a deliberate waiver of the fare). The exact
+ * reason-code semantics (OTHER needs a note) are checked again in `planBackfillExit`.
  */
 export function validateBackfillExit(input: {
   mode: BackfillExitMode | null;
@@ -110,14 +112,10 @@ export function validateBackfillExit(input: {
   reasonCode: string | null;
 }): BackfillExitValidation {
   if (input.mode === null) return { ok: false, issue: "MODE_REQUIRED" };
-  if (input.amountPaise === null || input.amountPaise === undefined)
-    return { ok: false, issue: "AMOUNT_REQUIRED" };
+  if (input.amountPaise === null || input.amountPaise === undefined) return { ok: true };
   if (!Number.isSafeInteger(input.amountPaise) || input.amountPaise < 0)
     return { ok: false, issue: "AMOUNT_INVALID" };
-  if (
-    input.amountPaise > 0 &&
-    (input.reasonCode === null || (input.reasonCode ?? "").trim().length === 0)
-  )
+  if (input.reasonCode === null || (input.reasonCode ?? "").trim().length === 0)
     return { ok: false, issue: "REASON_REQUIRED" };
   return { ok: true };
 }
@@ -150,4 +148,223 @@ export function backfillDuplicateWarning(
     return false;
   });
   return { duplicateOf: matches };
+}
+
+// ---- write planning (GATE-11 sequence 3) ------------------------------------------------------
+
+export type BackfillEntryIssue =
+  "CLASS_REQUIRED" | "ZONE_REQUIRED" | "PLATE_INVALID" | "CODE_INVALID" | "CODE_IN_USE";
+
+export type BackfillEntryPlan =
+  | {
+      ok: true;
+      sessionId: string;
+      shortCode: string;
+      vehicleNo: string | null;
+      /** Exactly the IC-01 ENTRY payload the screen hands to writeEvent. */
+      payload: {
+        vehicle_class: string;
+        zone_id: string;
+        short_code: string;
+        vehicle_no?: string;
+      };
+    }
+  | { ok: false; issue: BackfillEntryIssue };
+
+type BackfillEntryInput = {
+  classId: string | null;
+  zoneId: string | null;
+  plate: string;
+  code: string;
+  openCodes: ReadonlySet<string>;
+};
+
+/** What is wrong with a paper-entry draft, or null when it can be saved. Draws no random code, so
+ * the screen can call it on every render. A typed code that an open session already uses is
+ * refused: two open sessions with one code would make the exit lookup ambiguous. */
+export function backfillEntryIssue(input: BackfillEntryInput): BackfillEntryIssue | null {
+  if (input.classId === null) return "CLASS_REQUIRED";
+  if (input.zoneId === null) return "ZONE_REQUIRED";
+  const rawPlate = input.plate.trim();
+  if (rawPlate !== "" && normalizeVehicleNo(rawPlate) === null) return "PLATE_INVALID";
+  const rawCode = input.code.trim();
+  if (rawCode !== "") {
+    const normalized = normalizeShortCode(rawCode);
+    if (normalized === null || !SHORT_CODE_PATTERN.test(normalized)) return "CODE_INVALID";
+    if (input.openCodes.has(normalized)) return "CODE_IN_USE";
+  }
+  return null;
+}
+
+/**
+ * A paper ENTRY becomes a new session. The paper token's own code is kept when the guard typed
+ * it (so a later exit can be found by that code); otherwise a fresh free code is drawn. Call this
+ * once, when saving: it mints the session id.
+ */
+export function planBackfillEntry(
+  input: BackfillEntryInput & { facilityId: string; newSessionId?: () => string },
+): BackfillEntryPlan {
+  const issue = backfillEntryIssue(input);
+  if (issue !== null) return { ok: false, issue };
+  const classId = input.classId as string;
+  const zoneId = input.zoneId as string;
+  const rawPlate = input.plate.trim();
+  const vehicleNo = rawPlate === "" ? null : normalizeVehicleNo(rawPlate);
+
+  let sessionId: string;
+  let shortCode: string;
+  const rawCode = input.code.trim();
+  if (rawCode === "") {
+    const token = generateToken(input.openCodes, input.facilityId, input.newSessionId);
+    sessionId = token.sessionId;
+    shortCode = token.shortCode;
+  } else {
+    sessionId = (input.newSessionId ?? defaultUuidV7)();
+    shortCode = normalizeShortCode(rawCode) as string; // backfillEntryIssue proved it
+  }
+  return {
+    ok: true,
+    sessionId,
+    shortCode,
+    vehicleNo,
+    payload: {
+      vehicle_class: classId,
+      zone_id: zoneId,
+      short_code: shortCode,
+      ...(vehicleNo === null ? {} : { vehicle_no: vehicleNo }),
+    },
+  };
+}
+
+/** The bundle `writeExit` takes (same shape as `ExitBundle` in data/writeEvent.ts). */
+export type BackfillExitBundle = {
+  sessionId: string;
+  farePaise: number;
+  exitMethod: "SCAN" | "CODE" | "LOOKUP";
+  tariffId?: string;
+  payment: { mode: BackfillExitMode; amountPaise: number };
+  override?: { target_event_id: string; reason_code: ReasonCode; note?: string };
+};
+
+export type BackfillExitPlan =
+  | { ok: true; bundle: BackfillExitBundle; farePaise: number; typedAmount: boolean }
+  | {
+      ok: false;
+      issue:
+        | "MODE_REQUIRED"
+        | "AMOUNT_INVALID"
+        | "REASON_REQUIRED"
+        | "NOTE_REQUIRED"
+        | "EXIT_BEFORE_ENTRY"
+        | "NO_TARIFF"
+        | "FARE_ERROR"
+        | "ENTRY_EVENT_MISSING";
+    };
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The id of a session's ENTRY event, needed as the target of the reason OVERRIDE. */
+export function entryEventIdFor(events: readonly Event[], sessionId: string): string | null {
+  const entry = events.find((e) => e.type === "ENTRY" && e.session_id === sessionId);
+  return entry === undefined ? null : entry.id;
+}
+
+/**
+ * A paper EXIT for one known open session. Priced by the fare engine from the entry time to the
+ * paper exit time; a typed amount replaces it and brings a reason OVERRIDE targeting the ENTRY
+ * event (the audit trail for why the charged amount is not the tariff's). A paper exit before
+ * its entry is refused: the live skew shortcut (price a zero-minute stay) would hide a keying
+ * mistake on a paper sheet.
+ */
+export function planBackfillExit(input: {
+  session: OpenSessionRecord;
+  paperExitIso: string;
+  tariffs: readonly Tariff[];
+  mode: BackfillExitMode | null;
+  /** Typed amount in paise, or null to let the fare engine price the stay. */
+  typedAmountPaise: number | null;
+  reasonCode: string | null;
+  note: string | null;
+  method: "CODE" | "LOOKUP";
+  entryEventId: string | null;
+}): BackfillExitPlan {
+  const checked = validateBackfillExit({
+    mode: input.mode,
+    amountPaise: input.typedAmountPaise,
+    reasonCode: input.reasonCode,
+  });
+  if (!checked.ok) return { ok: false, issue: checked.issue };
+  const mode = input.mode as BackfillExitMode;
+
+  const exitMs = Date.parse(input.paperExitIso);
+  const entryMs = Date.parse(input.session.enteredAt);
+  if (Number.isNaN(exitMs) || Number.isNaN(entryMs) || exitMs < entryMs) {
+    return { ok: false, issue: "EXIT_BEFORE_ENTRY" };
+  }
+
+  if (input.typedAmountPaise !== null) {
+    const reason = validateOverrideInput({ reasonCode: input.reasonCode ?? "", note: input.note });
+    if (!reason.ok) {
+      return {
+        ok: false,
+        issue: reason.issue === "NOTE_LENGTH" ? "NOTE_REQUIRED" : "REASON_REQUIRED",
+      };
+    }
+    if (input.entryEventId === null) return { ok: false, issue: "ENTRY_EVENT_MISSING" };
+    const note = (input.note ?? "").trim();
+    return {
+      ok: true,
+      typedAmount: true,
+      farePaise: input.typedAmountPaise,
+      bundle: {
+        sessionId: input.session.sessionId,
+        farePaise: input.typedAmountPaise,
+        exitMethod: input.method,
+        payment: { mode, amountPaise: input.typedAmountPaise },
+        override: {
+          target_event_id: input.entryEventId,
+          reason_code: input.reasonCode as ReasonCode, // validateOverrideInput proved it
+          ...(note === "" ? {} : { note }),
+        },
+      },
+    };
+  }
+
+  const fare = resolveFare(input.session, input.paperExitIso, input.tariffs);
+  if (!fare.ok) {
+    return { ok: false, issue: fare.reason === "NO_TARIFF" ? "NO_TARIFF" : "FARE_ERROR" };
+  }
+  return {
+    ok: true,
+    typedAmount: false,
+    farePaise: fare.farePaise,
+    bundle: {
+      sessionId: input.session.sessionId,
+      farePaise: fare.farePaise,
+      exitMethod: input.method,
+      ...(UUID_PATTERN.test(fare.tariffId) ? { tariffId: fare.tariffId } : {}),
+      payment: { mode, amountPaise: fare.farePaise },
+    },
+  };
+}
+
+/** Backfilled ENTRY and EXIT events keyed in during the last 24 hours (sheet step 4: the daily
+ * count shown on the diagnostics screen; rule 12: counts per shift). Counted by `recorded_at`,
+ * the keying time, never the paper time. */
+export function countBackfilled(
+  events: readonly Event[],
+  nowIso: string,
+): { entries: number; exits: number } {
+  const now = Date.parse(nowIso);
+  let entries = 0;
+  let exits = 0;
+  if (Number.isNaN(now)) return { entries, exits };
+  for (const e of events) {
+    if (e.source !== "PAPER_BACKFILL") continue;
+    const keyed = Date.parse(e.recorded_at ?? e.device_time);
+    if (Number.isNaN(keyed) || keyed > now || keyed <= now - DAY_MS) continue;
+    if (e.type === "ENTRY") entries += 1;
+    else if (e.type === "EXIT") exits += 1;
+  }
+  return { entries, exits };
 }

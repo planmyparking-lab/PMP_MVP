@@ -34,10 +34,33 @@ describe("safe timing diagnostics", () => {
         online: false,
         quarantinedCount: 0,
         syncBlocked: false,
+        backfilledLast24h: { entries: 0, exits: 0 },
         generatedAt: "2026-10-26T00:00:00Z",
       }),
     ) as { zoneCountBuffer: number };
     expect(blob.zoneCountBuffer).toBe(50);
+  });
+
+  it("reports how many paper-backfilled entries and exits were keyed in during the last 24 hours", () => {
+    const blob = JSON.parse(
+      buildDiagnosticsBlob({
+        appVersion: "1.0.0",
+        schemaVersion: 1,
+        deviceId: "device",
+        facilityId: "facility",
+        configSource: "test",
+        currentShiftOpenedAt: null,
+        lastSyncAt: null,
+        queueDepth: 0,
+        oldestUnsyncedAgeMs: 0,
+        online: false,
+        quarantinedCount: 0,
+        syncBlocked: false,
+        backfilledLast24h: { entries: 3, exits: 2 },
+        generatedAt: "2026-10-26T00:00:00Z",
+      }),
+    ) as { backfilledLast24h: { entries: number; exits: number } };
+    expect(blob.backfilledLast24h).toEqual({ entries: 3, exits: 2 });
   });
 
   it("exports only the latest 100 scrubbed log lines, oldest first", () => {
@@ -63,6 +86,7 @@ describe("safe timing diagnostics", () => {
         online: false,
         quarantinedCount: 0,
         syncBlocked: false,
+        backfilledLast24h: { entries: 0, exits: 0 },
         generatedAt: "2026-10-26T00:00:00Z",
       }),
     ) as { logs: { line: string }[] };

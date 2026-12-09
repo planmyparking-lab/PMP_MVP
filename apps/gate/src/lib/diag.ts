@@ -24,6 +24,8 @@ export type DiagnosticsFields = {
   online: boolean;
   quarantinedCount: number;
   syncBlocked: boolean;
+  /** Paper-backfilled events keyed in during the last 24 hours (GATE-11 sequence 4). */
+  backfilledLast24h: { entries: number; exits: number };
   /** ISO instant the blob was built. */
   generatedAt: string;
 };
