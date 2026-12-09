@@ -10,7 +10,7 @@ import {
 } from "./schema";
 
 /** A cursor position: the last row's own (updated_at, id), compared as a tuple -- never updated_at alone. Two rows
- * can share an identical updated_at (0018_sync_config_cursors.sql's trigger uses clock_timestamp(), but one bulk
+ * can share an identical updated_at (0019_sync_config_cursors.sql's trigger uses clock_timestamp(), but one bulk
  * UPDATE touching several rows of the same table, an ordinary tariff rewrite touching five zones at once for
  * example, can still produce the same clock reading for more than one row depending on OS clock resolution versus
  * how fast Postgres runs the per-row trigger). A plain `updated_at > cursor` comparison can then cut a page off
@@ -97,7 +97,7 @@ export function isInitialSyncComplete(
  * would skip it forever (Akanksha's review on #96: "a transaction that commits after the cursor has advanced can
  * create a similar problem"). The mitigation below never claims to eliminate this -- only a commit-order-based
  * cursor (a sequence bumped at commit, not at statement execution; out of scope here, a schema change to
- * 0018_sync_config_cursors.sql's trigger) truly would -- it bounds it to transactions ordinary config writes are
+ * 0019_sync_config_cursors.sql's trigger) truly would -- it bounds it to transactions ordinary config writes are
  * never expected to approach. */
 export const CURSOR_SAFETY_MARGIN_MS = 5000;
 

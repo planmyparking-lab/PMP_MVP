@@ -1,9 +1,7 @@
--- 0018 (SYNC-03, OQ-73-style follow-up; docs/decisions/0001-sync-stack.md): a download cursor for config sync.
--- NUMBERING CONFLICT (OQ-79, flagged 8 Dec 2026, not yet resolved): PR #95 also takes 0018 off this same main tip,
--- for an unrelated report-scheduler fix, and neither PR has merged. Renumbering THIS file to 0019 now would make
--- this branch's own migrations non-contiguous (0018 missing, since this branch has no way to see #95's file) and
--- fail check-migrations -- so the number stays 0018 here until one of the two PRs actually merges; per OQ-64,
--- whichever merges second then renumbers to the next free number and rebases past the other's migration.
+-- 0019 (SYNC-03, OQ-73-style follow-up; docs/decisions/0001-sync-stack.md): a download cursor for config sync.
+-- NUMBERING CONFLICT (OQ-79, resolved 9 Dec 2026): PR #95 also took 0018 off the same main tip, for an unrelated
+-- report-scheduler fix, and merged first (0018_report_scheduler_production_fixes.sql). Per OQ-64 ("whichever
+-- merges second renumbers"), this file is renumbered from 0018 to 0019 and merged past #95's file.
 --
 -- WHY. member-01-afzal.md's SYNC-03 spec says "Config rows carry updated_at; phone applies in order" so a pull can
 -- fetch only what changed since the last sync instead of the whole table every time. None of facilities, zones,

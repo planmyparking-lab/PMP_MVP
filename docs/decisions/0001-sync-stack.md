@@ -32,7 +32,7 @@ runtime (PowerSync's own client + bucket model) alongside it for only half the d
 `packages/sync-rules/src/{schema.ts, versionGate.ts, pull.ts}`: local read-only mirrors of `facilities`, `zones`,
 `tariffs`, `passes`, `staff` (via the `staff_for_device` view, including a deactivated row — OQ-76) and
 `open_sessions`, pulled with a composite `(updated_at, id)` cursor per table (migration
-`0018_sync_config_cursors.sql` adds the column, since none of those tables had one), not a plain `updated_at`
+`0019_sync_config_cursors.sql` adds the column, since none of those tables had one), not a plain `updated_at`
 cursor: two rows can share an identical `clock_timestamp()` reading from one bulk update, which a plain cursor can
 cut off mid-tie and permanently skip (Akanksha's review on #96). The stored cursor also deliberately lags the
 newest row it has applied by a short safety margin (`stableCursor()`, `CURSOR_SAFETY_MARGIN_MS`), since a row's
@@ -45,7 +45,7 @@ the SERVER's own clock (`ConfigPage.serverNowMs`, returned with every pull — t
 own `server_time` field already uses), never the device's: a phone clock running ahead of the server could
 otherwise make a row look older than it really is and advance the cursor prematurely (Akanksha's review on #96).
 `syncConfig()` also pages each table until a call returns zero rows, not just once, so a table larger than one
-page cannot be marked synced after only its first page (the same review). `0018_sync_config_cursors.sql`'s trigger
+page cannot be marked synced after only its first page (the same review). `0019_sync_config_cursors.sql`'s trigger
 fires on insert as well as update (an earlier draft reasoned a fresh row "already gets now() from the column
 default", which is exactly the frozen-transaction-time bug clock_timestamp() exists to avoid — caught in the same
 review). A version gate (`isSyncBlocked`) wraps `@pmp/contracts`'s `isSupported`. `open_sessions` has no update

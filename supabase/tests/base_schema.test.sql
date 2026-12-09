@@ -232,7 +232,7 @@ select results_eq(
   'authenticated role sees no enrollment codes');
 reset role;
 
--- SYNC-03 cursor column (migration 0018_sync_config_cursors.sql): every config table a device pulls by cursor
+-- SYNC-03 cursor column (migration 0019_sync_config_cursors.sql): every config table a device pulls by cursor
 -- carries updated_at, bumped by a trigger on every update using clock_timestamp() (not now(), which is fixed for
 -- this whole test transaction and would make the before/after comparison below meaningless).
 select col_type_is('public', 'facilities', 'updated_at', 'timestamp with time zone', 'facilities.updated_at is timestamptz');

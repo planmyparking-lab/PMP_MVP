@@ -86,7 +86,7 @@ export const OpenSessionConfigRow = z.object({
 });
 export type OpenSessionConfigRow = z.infer<typeof OpenSessionConfigRow>;
 
-/** The five tables SYNC-03 cursors by updated_at (migration 0018_sync_config_cursors.sql). open_sessions is
+/** The five tables SYNC-03 cursors by updated_at (migration 0019_sync_config_cursors.sql). open_sessions is
  * deliberately not one of these (see the comment on OpenSessionConfigRow above). */
 export const CONFIG_TABLES = ["facilities", "zones", "tariffs", "passes", "staff"] as const;
 export type ConfigTable = (typeof CONFIG_TABLES)[number];
