@@ -4,7 +4,7 @@
 -- unchanged from the 0009 views, which kpi_views, kpi_golden_day and kpi_oracle already test. This file tests the
 -- door: who may call, what a wrong call does, and the empty and unknown cases.
 begin;
-select plan(15);
+select plan(17);
 
 insert into public.organizations (id, name) values ('00000000-0000-0000-0000-00000000000f', 'Org');
 insert into public.facilities (id, org_id, name, timezone, slot_count) values
@@ -47,6 +47,14 @@ select throws_ok(
 select throws_ok(
   $$ select public.report_data('right-secret', '00000000-0000-0000-0000-0000000000f1', date '2025-01-01', date '2026-10-01') $$,
   '22023', 'report_data: invalid period', 'a period longer than 366 days is refused');
+-- the boundary itself: p_to - p_from = 365 is a 366-day period inclusive (the longest a leap year can be) and must
+-- be accepted; one day more (366, a 367-day period) must not, so the off-by-one at the edge is pinned down exactly.
+select lives_ok(
+  $$ select public.report_data('right-secret', '00000000-0000-0000-0000-0000000000f1', date '2026-01-01', date '2027-01-01') $$,
+  'exactly 366 inclusive days (a leap year''s worth) is accepted');
+select throws_ok(
+  $$ select public.report_data('right-secret', '00000000-0000-0000-0000-0000000000f1', date '2026-01-01', date '2027-01-02') $$,
+  '22023', 'report_data: invalid period', 'one day more, 367 inclusive days, is refused');
 
 -- right secret
 select is(public.report_data('right-secret', '00000000-0000-0000-0000-0000000000aa', date '2026-10-01', date '2026-10-01'),
