@@ -1,23 +1,12 @@
-import {
-  facilityQueue,
-  guardQueueWarning,
-  phoneQueueWarning,
-  REACTIVATE_UNAVAILABLE,
-} from "../lib/credentialActions";
+import { facilityQueue, guardQueueWarning, phoneQueueWarning } from "../lib/credentialActions";
 import type { FacilityLive } from "../lib/data/types";
 import { formatIstDateTime } from "../lib/format";
 import { deviceHealthFromHeartbeat } from "../lib/heartbeatHealth";
 import type { HealthStatus } from "../lib/deviceHealth";
 import type { Tone } from "./ui/primitives";
 import { CredentialAction } from "./CredentialAction";
-import {
-  Banner,
-  Card,
-  EmptyState,
-  StatCard,
-  StatusBadge,
-  UnavailableButton,
-} from "./ui/primitives";
+import { PinDialog } from "./PinDialog";
+import { Banner, Card, EmptyState, StatCard, StatusBadge } from "./ui/primitives";
 
 const HEALTH_TONE: Record<HealthStatus, Tone> = { green: "ok", amber: "warn", red: "bad" };
 const HEALTH_LABEL: Record<HealthStatus, string> = {
@@ -45,11 +34,11 @@ export function LiveDevices({ live }: { live: FacilityLive }) {
   return (
     <>
       {hb.state === "ok" ? (
-        <Banner tone="info" icon="info" title="Health is live; enrolment is not built yet">
+        <Banner tone="info" icon="info" title="Health is live; phone enrolment is not built yet">
           Last heartbeat, queue size and battery come from each phone&rsquo;s latest heartbeat.
           Opening hours are not stored yet (OQ-47), so a silent phone always counts as stale. You
-          can revoke a lost phone or deactivate a guard here. Adding a phone or a guard needs
-          enroll_device and set_staff_pin, which do not exist yet.
+          can revoke a lost phone, deactivate a guard, set a guard’s PIN or reactivate a guard here.
+          Adding a phone or a new guard needs database functions that do not exist yet.
         </Banner>
       ) : (
         <Banner tone="info" icon="info" title="Enrolment and health are read-only for now">
@@ -226,16 +215,17 @@ export function LiveDevices({ live }: { live: FacilityLive }) {
                       </td>
                       <td className="row-actions">
                         {s.active ? (
-                          <CredentialAction
-                            kind="guard"
-                            id={s.id}
-                            name={s.name}
-                            queueNote={guardNote}
-                          />
+                          <>
+                            <PinDialog mode="reset" staffId={s.id} name={s.name} />
+                            <CredentialAction
+                              kind="guard"
+                              id={s.id}
+                              name={s.name}
+                              queueNote={guardNote}
+                            />
+                          </>
                         ) : (
-                          <UnavailableButton reason={REACTIVATE_UNAVAILABLE}>
-                            Reactivate
-                          </UnavailableButton>
+                          <PinDialog mode="reactivate" staffId={s.id} name={s.name} />
                         )}
                       </td>
                     </tr>
