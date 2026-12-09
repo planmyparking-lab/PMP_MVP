@@ -39,15 +39,26 @@ The app runs a labeled **DEV_FAKE** runtime until the sync client lands:
 
 ## Layer map
 
-| Layer                                | Where                                                                     |
-| ------------------------------------ | ------------------------------------------------------------------------- |
-| Pure machines/rules (vitest-covered) | `src/domain/*`, `src/auth/*`                                              |
-| Data/IC boundary                     | `src/data/{appConfig,fakeSync,ic02,localSessions,writeEvent}.ts`          |
-| Print bytes                          | `src/print/{escpos,printMachine,printer,qr}.ts`                           |
-| Notifications                        | `src/notifications/*` (zone reminders, cleared at shift close)            |
-| Screen runtime                       | `src/ui/{port,ui,useSyncState,Scanner,TokenFullScreen,deriveBanners}.tsx` |
-| i18n (en/hi, parity-checked)         | `src/i18n/*` — default language Hindi                                     |
-| Diagnostics/log (scrubbed)           | `src/lib/{buildMode,diag,log}.ts`                                         |
+| Layer                                | Where                                                                          |
+| ------------------------------------ | ------------------------------------------------------------------------------ |
+| Pure machines/rules (vitest-covered) | `src/domain/*`, `src/auth/*`                                                   |
+| Data/IC boundary                     | `src/data/{appConfig,fakeSync,ic02,localSessions,writeEvent}.ts`               |
+| Download-sync adapters (not wired)   | `src/data/{sqliteConfigStore,supabasePullTransport,configSync,syncedStaff}.ts` |
+| Print bytes                          | `src/print/{escpos,printMachine,printer,qr}.ts`                                |
+| Notifications                        | `src/notifications/*` (zone reminders, cleared at shift close)                 |
+| Screen runtime                       | `src/ui/{port,ui,useSyncState,Scanner,TokenFullScreen,deriveBanners}.tsx`      |
+| i18n (en/hi, parity-checked)         | `src/i18n/*` — default language Hindi                                          |
+| Diagnostics/log (scrubbed)           | `src/lib/{buildMode,diag,log}.ts`                                              |
+
+## Download sync (SYNC-03), not wired into the shell yet
+
+`@pmp/sync-rules` defines the pull; the Gate side is `SqliteConfigStore` (the `ConfigStore` and
+`ConfigReader`), `SupabasePullTransport` (PostgREST) and `syncGateConfig()`. The config counts as
+**ready only after one `syncConfig()` call returned `SYNCED`**: that sets a persisted flag, and the
+store answers "not yet synced" until it exists, so an interrupted first sync can never look ready
+(OQ-78). A phone enrolled for another facility must call `bindToFacility()`, which clears the old
+mirror. The hash and salt of a deactivated guard are not stored (OQ-80). Synced guards are all
+`GUARD` until OQ-77 is decided. None of it has run against a real Supabase project.
 
 ## Commands (from the repo root, `pnpm --filter @pmp/gate <script>`)
 
