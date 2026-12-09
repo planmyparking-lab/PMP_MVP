@@ -12,7 +12,10 @@
 -- Fix 1 (run_report_job): a facility with an unrecognized timezone (facilities.timezone is free text, never
 -- validated) used to fail silently inside the generic per-facility catch-all exception handler, indistinguishable
 -- from a genuine period-maths bug. Checked against pg_timezone_names up front now, with a named RAISE WARNING, so
--- it is visible without stopping other facilities in the same run.
+-- it is visible without stopping other facilities in the same run. The check matches pg_timezone_names
+-- case-insensitively and also accepts a pg_timezone_abbrevs entry, since `at time zone` itself accepts a full zone
+-- name in any case (e.g. `asia/kolkata`) and a fixed-offset abbreviation (e.g. `IST`, `EST`) that an exact,
+-- case-sensitive match against pg_timezone_names alone would have rejected (Akanksha's review on #95).
 -- Fix 2 (report_data): the period-length check was `p_to - p_from > 366`, which let a 367-day span through even
 -- though the function's own header comment says 366 days is the limit. Fixed to `> 365` (both endpoints count, so
 -- a 365-day gap is a 366-day period -- a leap year's worth).
@@ -63,8 +66,12 @@ begin
     -- A bad timezone (facilities.timezone is free text, never validated against the IANA list) makes `at time zone`
     -- raise, before any job_runs row for this facility/period exists -- the catch-all below would then have nothing
     -- to mark 'failed', so the failure would be completely invisible. Catching it here, by name, keeps that visible
-    -- in the function's own log instead of vanishing silently.
-    if not exists (select 1 from pg_timezone_names where name = f.timezone) then
+    -- in the function's own log instead of vanishing silently. `at time zone` itself resolves a full zone name
+    -- case-insensitively (so 'asia/kolkata' works the same as 'Asia/Kolkata') and also accepts a fixed-offset
+    -- abbreviation (pg_timezone_abbrevs, e.g. 'IST', 'EST') that never appears in pg_timezone_names -- an exact,
+    -- case-sensitive match against pg_timezone_names alone rejected both of those valid forms (Akanksha's review).
+    if not exists (select 1 from pg_timezone_names where lower(name) = lower(f.timezone))
+       and not exists (select 1 from pg_timezone_abbrevs where lower(abbrev) = lower(f.timezone)) then
       raise warning 'run_report_job: facility % has an unrecognized timezone, skipped', f.id;
       continue;
     end if;
