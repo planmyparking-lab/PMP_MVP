@@ -206,10 +206,13 @@ select is(
 );
 
 set local role anon;
-select is(
-  (select count(*) from public.v_zone_now),
-  0::bigint,
-  'anon reads no rows at all'
+-- anon has no SELECT grant on the view at all (revoked in 0020), so a bare query is refused outright with 42501,
+-- not merely filtered to zero rows -- same pattern as kpi_views.test.sql's own anon check.
+select throws_ok(
+  $$ select count(*) from public.v_zone_now $$,
+  '42501',
+  null,
+  'anon cannot read v_zone_now'
 );
 
 select * from finish();

@@ -19,8 +19,13 @@
 --     + sessions entered strictly after the baseline - sessions whose earliest known exit is strictly after the
 --     baseline. At or before the baseline is already in the physical count, not counted again.
 --   - Without a baseline: count = sessions with a known ENTRY and no known EXIT yet.
---   - A session's zone always comes from its first ENTRY (by device_time, then id -- the same first-wins tie-break
---     v_hourly/v_daily_kpis already use for "the first ENTRY of a session").
+--   - A session's zone always comes from its first ENTRY. For the untested case of two ENTRY events for the same
+--     session_id disagreeing on zone (a DUPLICATE_ENTRY conflict, flagged to a person by sync_conflicts either way),
+--     this is NOT quite "ported as-is": occupancy.ts picks whichever ENTRY it happens to see first in local
+--     iteration order (an artifact of one device's own event order, not a declared time rule), while this view picks
+--     the earliest by (device_time, id) -- the same first-wins tie-break v_hourly/v_daily_kpis already use. Neither
+--     occupancy.test.ts nor v_zone_now.test.sql has a scenario covering this specific disagreement, so the two are
+--     not proven to agree there; in the ordinary (non-conflict) case there is only one ENTRY and no tie to break.
 --   - A session's exit time is the EARLIEST EXIT event for that session_id; a second, later or duplicate EXIT does
 --     not subtract a second vehicle (MIN(device_time) already gives this for free).
 --   - An EXIT with no matching ENTRY (orphan) does not decrement anything (occupancy.ts: raises ORPHAN_EXIT but
@@ -57,6 +62,17 @@
 -- RLS. security_invoker = true: the caller's own RLS applies. Unlike 0009 (written before 0010 existed), the needed
 -- select policies (zones_select, events_select, both in 0010_rls.sql) are already on `main`, so this view is usable
 -- by an authenticated owner/manager as soon as it is deployed -- no further migration is required for read access.
+--
+-- PERFORMANCE. events_facility_device_time_idx (0003) does not help here: zone_id lives inside payload jsonb, not a
+-- column, so the only pre-existing index cannot narrow a ZONE_COUNT/ENTRY/EXIT lookup. The partial index below lets
+-- Postgres find the few rows of each relevant type for a facility without scanning every PAYMENT/OVERRIDE/SHIFT_*
+-- row too. facility_id is carried through session_zone_stats (grouped by facility_id, zone_id, not zone_id alone) so
+-- a caller's `where facility_id = X` has a column to match against at every join step, not just at the final zones
+-- scan -- unlike 0009's measured timings (docs/integrations/cld-05-kpi-views.md section 5), this has not been
+-- benchmarked against real data (no Docker daemon in this environment); treat it as a best-effort structure, not a
+-- proven number, the same honesty 0009's own unresolved OQ-56 already asks for.
+create index events_zone_occupancy_idx on public.events (facility_id, type, device_time)
+  where type in ('ENTRY', 'EXIT', 'ZONE_COUNT');
 
 create view public.v_zone_now with (security_invoker = true) as
 with usable_events as (
@@ -84,22 +100,27 @@ baselines as (
   -- Latest ZONE_COUNT per zone: latest device_time, then highest id on a tie (mirrors occupancy.ts's baseline
   -- selection: `t > have.time || (t === have.time && c.id > have.id)` picks the latest, breaking a tie toward the
   -- larger id -- the same "smaller id is earlier" convention v_hourly/v_daily_kpis already use for first-wins).
-  select distinct on (zone_id)
-         zone_id, counted, device_time as baseline_at
+  -- facility_id is carried through (ZONE_COUNT's own facility_id, not derived from zone_id) so a caller's
+  -- facility_id filter has a column to match at this step too, not only at the final join to `zones` (see the
+  -- PERFORMANCE note above the view).
+  select distinct on (facility_id, zone_id)
+         facility_id, zone_id, counted, device_time as baseline_at
   from (
-    select (payload ->> 'zone_id')::uuid as zone_id,
+    select facility_id,
+           (payload ->> 'zone_id')::uuid as zone_id,
            (payload ->> 'counted')::integer as counted,
            device_time,
            id
     from usable_events
     where type = 'ZONE_COUNT'
   ) c
-  order by zone_id, device_time desc, id desc
+  order by facility_id, zone_id, device_time desc, id desc
 ),
--- Per-zone session facts, keyed only by zone_id (not by facility_id): a session's zone_id already determines its
--- facility (a zone belongs to exactly one facility), so grouping here needs no join back to `zones` yet.
+-- Per-(facility, zone) session facts. Grouped by facility_id and zone_id together, not zone_id alone, so a
+-- facility_id filter on the final query has a matching column here too (see the PERFORMANCE note above the view).
 session_zone_stats as (
-  select s.zone_id,
+  select s.facility_id,
+         s.zone_id,
          count(*) filter (where b.baseline_at is not null and s.entry_time > b.baseline_at)
            as entered_since_baseline,
          count(*) filter (where b.baseline_at is not null and s.exit_time is not null
@@ -107,8 +128,8 @@ session_zone_stats as (
            as exited_since_baseline,
          count(*) filter (where s.exit_time is null) as open_now
   from sessions s
-  left join baselines b on b.zone_id = s.zone_id
-  group by s.zone_id
+  left join baselines b on b.facility_id = s.facility_id and b.zone_id = s.zone_id
+  group by s.facility_id, s.zone_id
 )
 select z.facility_id,
        z.id as zone_id,
@@ -121,8 +142,8 @@ select z.facility_id,
          0) as count,
        b.baseline_at
 from public.zones z
-left join baselines b on b.zone_id = z.id
-left join session_zone_stats zs on zs.zone_id = z.id;
+left join baselines b on b.facility_id = z.facility_id and b.zone_id = z.id
+left join session_zone_stats zs on zs.facility_id = z.facility_id and zs.zone_id = z.id;
 
 revoke all on table public.v_zone_now from public, anon, authenticated;
 grant select on table public.v_zone_now to authenticated;
