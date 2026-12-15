@@ -68,3 +68,11 @@ Widened on 9 Dec 2026, when later advisories made `pnpm audit` fail again on thi
 | `unzipper@<=0.12.3` to 0.12.4 (new)                                | GHSA-2756-j7rr-9464 (Zip Slip arbitrary file write via sibling-prefix path validation bypass)                                                                                                                                                                            | `apps/console > exceljs > unzipper`                  |
 
 Before widening `glob`'s lower bound, `@pmp/console`'s full test suite (395 tests, including the Excel/zip report-generation path) was run to confirm the bump doesn't break that runtime path.
+
+Widened on 15 Dec 2026, when GHSA-2756-j7rr-9464 was re-published with a patched `unzipper` 0.12.5 (the vulnerable range is now `<=0.12.4`, so the 9 Dec override target 0.12.4 was itself vulnerable and `pnpm audit` failed on every branch, unrelated to their own diffs):
+
+| Override                                                | Fixes                                                                                         | Comes from                          |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `unzipper@<0.12.5` to 0.12.5 (was `<=0.12.3` to 0.12.4) | GHSA-2756-j7rr-9464 (Zip Slip arbitrary file write via sibling-prefix path validation bypass) | `apps/console > exceljs > unzipper` |
+
+`@pmp/console`'s full test suite (402 tests, including the Excel/zip report path) passes with `unzipper@0.12.5`. The `picomatch` row above had a review date of 2 Dec 2026, which has passed: as of 15 Dec 2026 npm's latest `picomatch` is still 4.0.7 (still vulnerable), so the ignore stays, and the next review is when a version after 4.0.7 appears.
