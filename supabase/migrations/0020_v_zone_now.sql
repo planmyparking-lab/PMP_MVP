@@ -1,0 +1,128 @@
+-- 0020 (CLD-05, OQ-A7): v_zone_now. Read-only view over events and zones; no table, no function, no data change.
+--
+-- OQ-A7 (occupancy definition agreement between SYNC-04 and CLD-05) is resolved by this migration: both sides are now
+-- owned by the same person (Afzal), so the agreement is "this view computes exactly what packages/sync-rules/src/
+-- occupancy.ts computes for the same facts, with server-side simplifications documented below". T-CLD-05-U2 (the
+-- acceptance test requiring v_zone_now to equal occupancy.ts on shared fixtures) is covered by
+-- supabase/tests/v_zone_now.test.sql, which ports occupancy.test.ts's scenarios.
+--
+-- WHY THIS IS SIMPLER THAN occupancy.ts. occupancy.ts runs on a single gate phone that has only a partial, possibly
+-- stale view of the world (its own local events plus whatever open_sessions/closedSessions synced down last). That
+-- is exactly why it takes openSessions, localEvents and closedSessions as three separate, possibly-overlapping
+-- inputs it must de-duplicate and reconcile. This view runs inside Postgres against the one `events` table that is
+-- already every device's merged, synced truth (CLAUDE.md: "The Console shows the merged truth regardless") -- there
+-- is no second device's events to merge in separately, so there is no closedSessions equivalent here: an EXIT from
+-- any device is already a row in `events` the moment it is ingested.
+--
+-- WHAT IS PORTED AS-IS from occupancy.ts:
+--   - With a ZONE_COUNT baseline (the latest one, by device_time then highest id on a tie): count = baseline.counted
+--     + sessions entered strictly after the baseline - sessions whose earliest known exit is strictly after the
+--     baseline. At or before the baseline is already in the physical count, not counted again.
+--   - Without a baseline: count = sessions with a known ENTRY and no known EXIT yet.
+--   - A session's zone always comes from its first ENTRY (by device_time, then id -- the same first-wins tie-break
+--     v_hourly/v_daily_kpis already use for "the first ENTRY of a session").
+--   - A session's exit time is the EARLIEST EXIT event for that session_id; a second, later or duplicate EXIT does
+--     not subtract a second vehicle (MIN(device_time) already gives this for free).
+--   - An EXIT with no matching ENTRY (orphan) does not decrement anything (occupancy.ts: raises ORPHAN_EXIT but
+--     still does not decrement; this view has no warnings channel, so only the "does not decrement" half applies --
+--     see below).
+--   - A displayed count is never negative (`greatest(..., 0)`); it is not clamped to capacity (over-capacity is a
+--     real count, not an error -- occupancy.ts warns OVER_CAPACITY but still reports the true count).
+--   - Future-tolerance guard (occupancy.ts FUTURE_TOLERANCE_MS, 5 minutes): any event whose device_time is more than
+--     5 minutes ahead of the server's own now() is not trusted and is dropped before anything else runs, for every
+--     event type (ENTRY, EXIT, ZONE_COUNT alike) -- a clock-skewed phone cannot inflate, deflate or fake-baseline a
+--     zone's count. An event exactly 5 minutes ahead is accepted, matching occupancy.ts's `>` (not `>=`) comparison.
+--
+-- WHAT IS DELIBERATELY NOT PORTED (no column or mechanism exists here for it):
+--   - occupancy.ts's `warnings` array (NEGATIVE, OVER_CAPACITY, STALE_BASELINE, ORPHAN_EXIT, FUTURE_EVENT_IGNORED).
+--     Nothing in the Console (CON-04 occupancyBand.ts, CON-05) consumes per-zone warnings today; inventing a column
+--     for them is scope no specification asks for. `baseline_at` is exposed (see columns below) so a future caller
+--     can derive STALE_BASELINE itself (now() - baseline_at) without this view re-deciding a staleness threshold.
+--   - occupancy.ts's MISSING_ZONE_CONFIG error. A view cannot return an error; an ENTRY payload naming a zone_id that
+--     is not a real row in `zones` (data corruption -- zone_id is not a foreign key, since it lives inside payload
+--     jsonb) simply contributes to no zone's count here. This is an accepted, undefined edge case, not a decision
+--     anyone was asked to make.
+--   - rawCount (the unclamped count). Nothing currently needs it; `count` (clamped at 0) is what occupancyBand.ts's
+--     comment says this view supplies.
+--
+-- COLUMNS: v_zone_now(facility_id uuid, zone_id uuid, capacity integer, count integer, baseline_at timestamptz).
+-- One row per zone that exists in `zones`, always (even a zone with zero vehicles and no baseline reads count 0,
+-- baseline_at null) -- unlike v_hourly/v_daily_kpis, which produce no row for an inactive period, a zone is a
+-- configured, persistent thing, not a period, so "no data yet" is a real zero, not a missing row.
+--
+-- NO FACILITY-TIMEZONE DEPENDENCY. Unlike v_hourly/v_daily_kpis, occupancy is instantaneous, not calendar-bucketed:
+-- occupancy.ts's `now` is a single UTC instant, not a local date. This view therefore does not join `facilities` at
+-- all and cannot be broken by an invalid timezone name.
+--
+-- RLS. security_invoker = true: the caller's own RLS applies. Unlike 0009 (written before 0010 existed), the needed
+-- select policies (zones_select, events_select, both in 0010_rls.sql) are already on `main`, so this view is usable
+-- by an authenticated owner/manager as soon as it is deployed -- no further migration is required for read access.
+
+create view public.v_zone_now with (security_invoker = true) as
+with usable_events as (
+  -- Future-tolerance guard, applied uniformly to every event type this view reads (see header).
+  select *
+  from public.events
+  where device_time <= now() + interval '5 minutes'
+),
+sessions as (
+  -- One row per session with a known ENTRY: its zone (from the first ENTRY, by device_time then id) and the
+  -- earliest known EXIT, if any. A session with only EXIT events (no ENTRY at all -- an orphan) is dropped by the
+  -- `having` clause: it has no known zone, so it cannot affect any zone's count, matching occupancy.ts exactly.
+  select e.facility_id,
+         e.session_id,
+         (array_agg(e.payload ->> 'zone_id' order by e.device_time, e.id)
+            filter (where e.type = 'ENTRY'))[1]::uuid as zone_id,
+         min(e.device_time) filter (where e.type = 'ENTRY') as entry_time,
+         min(e.device_time) filter (where e.type = 'EXIT') as exit_time
+  from usable_events e
+  where e.type in ('ENTRY', 'EXIT')
+  group by e.facility_id, e.session_id
+  having bool_or(e.type = 'ENTRY')
+),
+baselines as (
+  -- Latest ZONE_COUNT per zone: latest device_time, then highest id on a tie (mirrors occupancy.ts's baseline
+  -- selection: `t > have.time || (t === have.time && c.id > have.id)` picks the latest, breaking a tie toward the
+  -- larger id -- the same "smaller id is earlier" convention v_hourly/v_daily_kpis already use for first-wins).
+  select distinct on (zone_id)
+         zone_id, counted, device_time as baseline_at
+  from (
+    select (payload ->> 'zone_id')::uuid as zone_id,
+           (payload ->> 'counted')::integer as counted,
+           device_time,
+           id
+    from usable_events
+    where type = 'ZONE_COUNT'
+  ) c
+  order by zone_id, device_time desc, id desc
+),
+-- Per-zone session facts, keyed only by zone_id (not by facility_id): a session's zone_id already determines its
+-- facility (a zone belongs to exactly one facility), so grouping here needs no join back to `zones` yet.
+session_zone_stats as (
+  select s.zone_id,
+         count(*) filter (where b.baseline_at is not null and s.entry_time > b.baseline_at)
+           as entered_since_baseline,
+         count(*) filter (where b.baseline_at is not null and s.exit_time is not null
+                             and s.exit_time > b.baseline_at)
+           as exited_since_baseline,
+         count(*) filter (where s.exit_time is null) as open_now
+  from sessions s
+  left join baselines b on b.zone_id = s.zone_id
+  group by s.zone_id
+)
+select z.facility_id,
+       z.id as zone_id,
+       z.capacity,
+       greatest(
+         case when b.baseline_at is not null
+              then b.counted + coalesce(zs.entered_since_baseline, 0) - coalesce(zs.exited_since_baseline, 0)
+              else coalesce(zs.open_now, 0)
+         end,
+         0) as count,
+       b.baseline_at
+from public.zones z
+left join baselines b on b.zone_id = z.id
+left join session_zone_stats zs on zs.zone_id = z.id;
+
+revoke all on table public.v_zone_now from public, anon, authenticated;
+grant select on table public.v_zone_now to authenticated;
