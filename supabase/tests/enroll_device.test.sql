@@ -49,7 +49,7 @@ select pg_temp.as_manager();
 select v.code into temporary table pg_temp.fresh_code from public.create_enrollment_code('00000000-0000-0000-0000-00000000a001') v;
 reset role;
 
-select is((select claimed is not null and claimed.facility_id = '00000000-0000-0000-0000-00000000a001'
+select is((select claimed is not null and (claimed).facility_id = '00000000-0000-0000-0000-00000000a001'
            from (select public.claim_enrollment_code(encode(extensions.digest(code, 'sha256'), 'hex')) as claimed
                  from pg_temp.fresh_code) s),
   true, 'claiming a fresh, valid code succeeds and returns its facility_id');
