@@ -91,8 +91,11 @@ select pg_temp.entry('00000000-0000-0000-0000-00000000ee02', pg_temp.sid(11), '2
 select pg_temp.entry('00000000-0000-0000-0000-00000000ee02', pg_temp.sid(12), '2026-01-01 10:16:00+00');
 select is(pg_temp.z2_count(), 4, 'Z2 (capacity 3) reports the true count of 4, not clamped to capacity');
 
--- clean slate for the baseline scenarios below
-truncate public.events;
+-- clean slate for the baseline scenarios below. open_sessions must be truncated in the same statement: it holds
+-- a foreign key to events (0005), and the pg_temp.entry()/exit_ev() helpers insert as the owner, so the
+-- events_10_apply_open_sessions trigger (0005) runs and keeps it populated even though nothing here queries it
+-- directly -- a plain `truncate public.events` alone is refused for exactly that reason.
+truncate public.events, public.open_sessions;
 
 -- 7. Baseline: physical count, then later entries and exits (occupancy.test.ts: "uses the physical count, then
 -- applies later entries and exits"). Baseline Z1 counted=4 at 10:10; an open session from before the baseline
@@ -110,7 +113,7 @@ select is(
 );
 
 -- 8. Ignores events at or before the baseline: a session entered and exited before/at the baseline moves nothing.
-truncate public.events;
+truncate public.events, public.open_sessions;
 select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(23), '2026-01-01 10:05:00+00');
 select pg_temp.exit_ev(pg_temp.sid(23), '2026-01-01 10:08:00+00');
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 2, 2, '2026-01-01 10:10:00+00');
@@ -118,7 +121,7 @@ select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(24), '2
 select is(pg_temp.z1_count(), 2, 'events at or before the baseline do not change the count');
 
 -- 9. Latest baseline wins among several, including a device_time tie broken by the higher event id.
-truncate public.events;
+truncate public.events, public.open_sessions;
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 9, 9, '2026-01-01 10:05:00+00');
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 1, 1, '2026-01-01 10:20:00+00');
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 7, 7, '2026-01-01 10:10:00+00');
@@ -130,7 +133,7 @@ select is(
 );
 
 -- 10. An entry and exit, both strictly after the baseline, cancel out (net zero change).
-truncate public.events;
+truncate public.events, public.open_sessions;
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 3, 3, '2026-01-01 10:01:00+00');
 select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(25), '2026-01-01 10:05:00+00');
 select pg_temp.exit_ev(pg_temp.sid(25), '2026-01-01 10:06:00+00');
@@ -138,28 +141,28 @@ select is(pg_temp.z1_count(), 3, 'an entry and exit after the baseline cancel ou
 
 -- 11. Clamps a negative raw count at 0 (occupancy.test.ts: "clamps a negative count at 0").
 -- Baseline counted=0; a session that entered before the baseline exits after it: raw = 0 + 0 - 1 = -1 -> 0.
-truncate public.events;
+truncate public.events, public.open_sessions;
 select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(26), '2026-01-01 10:00:00+00');
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 0, 0, '2026-01-01 10:01:00+00');
 select pg_temp.exit_ev(pg_temp.sid(26), '2026-01-01 10:05:00+00');
 select is(pg_temp.z1_count(), 0, 'a negative raw count is clamped at 0, never shown negative');
 
 -- 12. Zones are independent: each zone's baseline and sessions affect only that zone.
-truncate public.events;
+truncate public.events, public.open_sessions;
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 3, 3, '2026-01-01 10:01:00+00');
 select pg_temp.entry('00000000-0000-0000-0000-00000000ee02', pg_temp.sid(27), '2026-01-01 10:02:00+00');
 select is(pg_temp.z1_count(), 3, 'Z1 unaffected by Z2''s session');
 select is(pg_temp.z2_count(), 1, 'Z2 unaffected by Z1''s baseline');
 
 -- 13. Future-tolerance guard: an ENTRY more than 5 minutes ahead of now() is ignored; one at exactly 5 minutes is not.
-truncate public.events;
+truncate public.events, public.open_sessions;
 select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(28), now() + interval '10 minutes');
 select is(pg_temp.z1_count(), 0, 'an ENTRY more than 5 minutes in the future is not counted');
 select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(29), now() + interval '5 minutes');
 select is(pg_temp.z1_count(), 1, 'an ENTRY exactly 5 minutes ahead is accepted (matches occupancy.ts''s > comparison)');
 
 -- 14. A future-dated ZONE_COUNT does not become the baseline (occupancy.test.ts: "Nikhil's finding").
-truncate public.events;
+truncate public.events, public.open_sessions;
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 3, 3, '2026-01-01 10:01:00+00');
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 9, 9, now() + interval '10 minutes');
 select is(pg_temp.z1_count(), 3, 'a future-dated ZONE_COUNT is dropped, not used as the baseline');
@@ -172,7 +175,7 @@ select is(
 -- 15. A session that both enters and exits entirely after the baseline, more than once, never double-subtracts
 -- (two sessions open before the baseline, one of them exits after it -- matches scenario 7's shape at smaller scale,
 -- confirming the per-session, not per-event, bookkeeping).
-truncate public.events;
+truncate public.events, public.open_sessions;
 select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(30), '2026-01-01 10:00:00+00');
 select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(31), '2026-01-01 10:00:30+00');
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 2, 2, '2026-01-01 10:01:00+00');
