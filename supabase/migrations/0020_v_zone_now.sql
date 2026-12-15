@@ -75,8 +75,15 @@ create index events_zone_occupancy_idx on public.events (facility_id, type, devi
   where type in ('ENTRY', 'EXIT', 'ZONE_COUNT');
 
 create view public.v_zone_now with (security_invoker = true) as
-with usable_events as (
-  -- Future-tolerance guard, applied uniformly to every event type this view reads (see header).
+with usable_events as not materialized (
+  -- Future-tolerance guard, applied uniformly to every event type this view reads (see header). NOT MATERIALIZED:
+  -- this CTE is read by both `sessions` and `baselines` below, so Postgres would otherwise materialize it once,
+  -- which blocks it from inlining a caller's `where facility_id = X` into this scan at all -- confirmed by
+  -- EXPLAIN ANALYZE against a seeded 114k-row local database: without this hint, every call Seq Scans every
+  -- facility's events, and the partial index below is never touched, regardless of the facility_id column being
+  -- threaded through every CTE (the column alone does not make Postgres push the predicate). With this hint, the
+  -- planner inlines a copy per consumer and propagates the equality through the facility_id-keyed GROUP BYs and
+  -- joins below, turning the plan into an Index Scan on events_zone_occupancy_idx for the one requested facility.
   select *
   from public.events
   where device_time <= now() + interval '5 minutes'
@@ -96,13 +103,15 @@ sessions as (
   group by e.facility_id, e.session_id
   having bool_or(e.type = 'ENTRY')
 ),
-baselines as (
+baselines as not materialized (
   -- Latest ZONE_COUNT per zone: latest device_time, then highest id on a tie (mirrors occupancy.ts's baseline
   -- selection: `t > have.time || (t === have.time && c.id > have.id)` picks the latest, breaking a tie toward the
   -- larger id -- the same "smaller id is earlier" convention v_hourly/v_daily_kpis already use for first-wins).
   -- facility_id is carried through (ZONE_COUNT's own facility_id, not derived from zone_id) so a caller's
   -- facility_id filter has a column to match at this step too, not only at the final join to `zones` (see the
-  -- PERFORMANCE note above the view).
+  -- PERFORMANCE note above the view). NOT MATERIALIZED: this CTE is itself read twice below (directly, and inside
+  -- session_zone_stats), which would otherwise block the facility_id pushdown from reaching this far in, same
+  -- reasoning as usable_events above -- confirmed by the same EXPLAIN ANALYZE run.
   select distinct on (facility_id, zone_id)
          facility_id, zone_id, counted, device_time as baseline_at
   from (
