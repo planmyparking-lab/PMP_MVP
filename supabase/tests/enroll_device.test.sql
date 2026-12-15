@@ -49,9 +49,16 @@ select pg_temp.as_manager();
 select v.code into temporary table pg_temp.fresh_code from public.create_enrollment_code('00000000-0000-0000-0000-00000000a001') v;
 reset role;
 
+-- Captured once into a temp table (not called twice) so the same claim result can be both diagnosed and
+-- asserted on -- claim_enrollment_code is not idempotent (a second call would see an already-reserved row).
+select public.claim_enrollment_code(encode(extensions.digest(code, 'sha256'), 'hex')) as claimed
+  into temporary table pg_temp.claim5
+  from pg_temp.fresh_code;
+-- TEMP DIAGNOSTIC (remove once the CI run below explains the failure): print what claim_enrollment_code
+-- actually returned, since this assertion fails and cannot be debugged without a live Postgres.
+select diag('test 5 claim result: ' || coalesce((select claimed::text from pg_temp.claim5), 'NULL'));
 select is((select claimed is not null and (claimed).facility_id = '00000000-0000-0000-0000-00000000a001'
-           from (select public.claim_enrollment_code(encode(extensions.digest(code, 'sha256'), 'hex')) as claimed
-                 from pg_temp.fresh_code) s),
+           from pg_temp.claim5),
   true, 'claiming a fresh, valid code succeeds and returns its facility_id');
 
 select is((select reserved_at is not null and used_at is null
@@ -66,8 +73,12 @@ select is((select public.claim_enrollment_code(encode(extensions.digest(code, 's
 -- releasing it (what the Edge Function does on a failed Auth/devices step) makes it claimable again ------------
 update public.enrollment_codes set reserved_at = null
   where code_hash = (select encode(extensions.digest(code, 'sha256'), 'hex') from pg_temp.fresh_code);
-select is((select public.claim_enrollment_code(encode(extensions.digest(code, 'sha256'), 'hex')) is not null
-           from pg_temp.fresh_code),
+select public.claim_enrollment_code(encode(extensions.digest(code, 'sha256'), 'hex')) as claimed
+  into temporary table pg_temp.claim8
+  from pg_temp.fresh_code;
+-- TEMP DIAGNOSTIC (remove once the CI run below explains the failure): same reasoning as test 5 above.
+select diag('test 8 claim result: ' || coalesce((select claimed::text from pg_temp.claim8), 'NULL'));
+select is((select claimed is not null from pg_temp.claim8),
   true, 'releasing a reservation makes the same code claimable again');
 
 -- burning it (what the Edge Function does on full success) makes it permanently unclaimable ---------------------
@@ -77,8 +88,11 @@ select is((select public.claim_enrollment_code(encode(extensions.digest(code, 's
   null, 'a burned (used_at set) code can never be claimed again');
 
 -- expiry ----------------------------------------------------------------------------------------------------
-insert into public.enrollment_codes (code_hash, facility_id, expires_at)
-  values ('expired-code-hash', '00000000-0000-0000-0000-00000000a001', now() - interval '1 second');
+-- created_at must be set explicitly, earlier than expires_at: the table's own check (0002,
+-- `check (expires_at > created_at)`) would otherwise reject this row, since created_at defaults to now() and
+-- expires_at here is deliberately in the past.
+insert into public.enrollment_codes (code_hash, facility_id, created_at, expires_at)
+  values ('expired-code-hash', '00000000-0000-0000-0000-00000000a001', now() - interval '20 minutes', now() - interval '1 second');
 select is(public.claim_enrollment_code('expired-code-hash'), null, 'an expired code cannot be claimed');
 
 -- the 5-attempt cap (T-CLD-03-N5): even a code that is otherwise still valid stops being claimable ---------------
