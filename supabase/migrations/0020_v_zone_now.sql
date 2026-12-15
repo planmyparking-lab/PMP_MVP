@@ -134,12 +134,15 @@ session_zone_stats as (
 select z.facility_id,
        z.id as zone_id,
        z.capacity,
+       -- Cast to integer: count(*) filter(...) (entered_since_baseline, exited_since_baseline, open_now) is bigint,
+       -- which would otherwise make this column bigint too, contradicting the documented column contract above and
+       -- pgTAP's strict column-type matching in results_eq (caught by v_zone_now.test.sql's first assertion).
        greatest(
          case when b.baseline_at is not null
               then b.counted + coalesce(zs.entered_since_baseline, 0) - coalesce(zs.exited_since_baseline, 0)
               else coalesce(zs.open_now, 0)
          end,
-         0) as count,
+         0)::integer as count,
        b.baseline_at
 from public.zones z
 left join baselines b on b.facility_id = z.facility_id and b.zone_id = z.id

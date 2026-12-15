@@ -58,15 +58,6 @@ $$;
 
 set role postgres;
 
--- TEMP DIAGNOSTIC (remove once the next CI run explains the failure): raise the actual row so it appears as an
--- ERROR line in CI's log, since this runner's log parser drops plain diag()/NOTICE output silently.
-do $$
-declare r record;
-begin
-  select count, capacity, baseline_at into r from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01';
-  raise exception 'DIAG test1: found=% count=% capacity=% baseline_at=%', found, r.count, r.capacity, r.baseline_at;
-end $$;
-
 -- 1. Empty: a zone with no events at all still reports a row, count 0, no baseline.
 select results_eq(
   $$ select count, baseline_at from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01' $$,
