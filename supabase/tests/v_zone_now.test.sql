@@ -5,7 +5,7 @@
 -- cannot return an error or a warnings array). Also covers RLS through the view (0010's real policies, no stand-in
 -- needed: 0010 is already on `main`).
 begin;
-select plan(26);
+select plan(30);
 
 insert into public.organizations (id, name) values
   ('00000000-0000-0000-0000-00000000aa00', 'Org A'), ('00000000-0000-0000-0000-00000000ab00', 'Org B');
@@ -189,6 +189,28 @@ select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 2, 2, '2026-01
 select pg_temp.exit_ev(pg_temp.sid(30), '2026-01-01 10:05:00+00');
 select pg_temp.exit_ev(pg_temp.sid(30), '2026-01-01 10:06:00+00'); -- duplicate EXIT, same session, after baseline too
 select is(pg_temp.z1_count(), 1, 'a duplicated post-baseline EXIT still subtracts only one vehicle');
+
+-- 15b. Conflicting ENTRYs for the same session_id (a cross-device scan race) assign the session to the earliest
+-- ENTRY's zone, by (device_time, id) -- the disagreement with occupancy.ts's own arbitrary pick that 0020's header
+-- flags as untested is exercised here at least for this view's own documented rule, even though the two are still
+-- not proven to agree on it (that needs a shared-fixture test in both test suites, not just this one).
+truncate public.events, public.open_sessions;
+select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(32), '2026-01-01 10:00:00+00'); -- earlier
+select pg_temp.entry('00000000-0000-0000-0000-00000000ee02', pg_temp.sid(32), '2026-01-01 10:00:05+00'); -- later, same session, different zone
+select is(pg_temp.z1_count(), 1, 'a session with two conflicting ENTRYs is counted in the earlier ENTRY''s zone');
+select is(pg_temp.z2_count(), 0, 'and not in the later ENTRY''s zone');
+
+-- 15c. On a device_time tie between two conflicting ENTRYs, the lower id wins (matches the baseline tie-break
+-- convention tested in scenario 9; inserted in reverse id order to prove this is not just insertion order).
+truncate public.events, public.open_sessions;
+select pg_temp.ev('ENTRY', pg_temp.sid(33), '2026-01-01 10:00:00+00',
+  jsonb_build_object('zone_id', '00000000-0000-0000-0000-00000000ee02', 'vehicle_class', 'car', 'short_code', 'ABCDE'),
+  '00000000-0000-0000-0000-000000009002'::uuid);
+select pg_temp.ev('ENTRY', pg_temp.sid(33), '2026-01-01 10:00:00+00',
+  jsonb_build_object('zone_id', '00000000-0000-0000-0000-00000000ee01', 'vehicle_class', 'car', 'short_code', 'ABCDE'),
+  '00000000-0000-0000-0000-000000009001'::uuid);
+select is(pg_temp.z1_count(), 1, 'on a device_time tie, the lower event id wins, not insertion order');
+select is(pg_temp.z2_count(), 0, 'and the higher-id ENTRY''s zone is not counted');
 
 reset role;
 
