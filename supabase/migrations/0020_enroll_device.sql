@@ -1,4 +1,4 @@
--- 0021 (CLD-03, IC-05): device enrollment. Two building blocks for the `enroll_device` Edge Function
+-- 0020 (CLD-03, IC-05): device enrollment. Two building blocks for the `enroll_device` Edge Function
 -- (supabase/functions/enroll_device/, not written by this migration -- it needs the Supabase Auth admin API,
 -- which plain SQL cannot call) plus the Console-side code generator.
 --
@@ -47,7 +47,7 @@ alter table public.enrollment_codes
   add column reserved_at timestamptz;
 
 comment on column public.enrollment_codes.attempt_count is
-  'Claim attempts against this specific code once found by hash (see 0021 migration comment, point 3). Not a brute-force guess counter -- a wrong guess never matches a row.';
+  'Claim attempts against this specific code once found by hash (see 0020 migration comment, point 3). Not a brute-force guess counter -- a wrong guess never matches a row.';
 comment on column public.enrollment_codes.reserved_at is
   'Set by claim_enrollment_code() while the Edge Function is mid-redemption; cleared on failure or after 30s so a crashed attempt does not strand the code.';
 

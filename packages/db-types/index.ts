@@ -2,7 +2,7 @@
 // Regenerate after every merged migration: see README.md in this folder.
 //
 // EXCEPTION: enrollment_codes' attempt_count/reserved_at columns, the enrollment_ip_attempts table, and the
-// claim_enrollment_code/create_enrollment_code functions (migration 0021) were added by hand, not by the CLI --
+// claim_enrollment_code/create_enrollment_code functions (migration 0020) were added by hand, not by the CLI --
 // no Docker daemon was available to run a real regeneration. Written to match scripts/check-db-types.mjs's
 // presence check and the existing Supabase CLI conventions (SetofOptions for claim_enrollment_code, which returns
 // a real enrollment_codes row; a plain array Returns for create_enrollment_code's anonymous RETURNS TABLE shape).
