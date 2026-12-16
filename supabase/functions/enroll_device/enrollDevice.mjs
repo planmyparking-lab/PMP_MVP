@@ -4,7 +4,7 @@
 // Request {code, device_name} -> response {device_id, email, password, facility_id}, once. Every failure that is
 // not a bad request answers the same generic INVALID_CODE or RATE_LIMITED -- never "expired" vs "already used" vs
 // "not found", which would let an attacker distinguish a near-miss from a wrong guess (design review with
-// Akanksha, Dec 2026; see supabase/migrations/0020_enroll_device.sql).
+// Akanksha, Dec 2026; see supabase/migrations/0021_enroll_device.sql).
 
 export const CODE_PATTERN = /^[A-Za-z0-9._:-]+$/; // matches apps/gate/app/(auth)/enroll.tsx's ENROLL_CODE exactly
 export const DEVICE_EMAIL_DOMAIN = "device.parkos.internal"; // never resolves, never receives real mail
