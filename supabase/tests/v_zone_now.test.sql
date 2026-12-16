@@ -5,7 +5,7 @@
 -- cannot return an error or a warnings array). Also covers RLS through the view (0010's real policies, no stand-in
 -- needed: 0010 is already on `main`).
 begin;
-select plan(25);
+select plan(26);
 
 insert into public.organizations (id, name) values
   ('00000000-0000-0000-0000-00000000aa00', 'Org A'), ('00000000-0000-0000-0000-00000000ab00', 'Org B');
@@ -50,19 +50,26 @@ create function pg_temp.zone_count(zone uuid, counted int, system_count int, ts 
     ts, jsonb_build_object('zone_id', zone, 'counted', counted, 'system_count_at_time', system_count));
 $$;
 create function pg_temp.z1_count() returns integer language sql as $$
-  select count from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01'
+  select occupied from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01'
 $$;
 create function pg_temp.z2_count() returns integer language sql as $$
-  select count from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee02'
+  select occupied from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee02'
 $$;
 
 set role postgres;
 
--- 1. Empty: a zone with no events at all still reports a row, count 0, no baseline.
+-- 1. Empty: a zone with no events at all still reports a row, occupied 0, no baseline.
 select results_eq(
-  $$ select count, baseline_at from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01' $$,
+  $$ select occupied, as_of from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01' $$,
   $$ values (0, null::timestamptz) $$,
-  'empty zone reads count 0, baseline_at null'
+  'empty zone reads occupied 0, as_of null'
+);
+
+-- 1b. zone_name is exposed and correct (contract fix, Akanksha's PR #105 review: the column was missing entirely).
+select is(
+  (select zone_name from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01'),
+  'Z1',
+  'zone_name reports the zone''s own name'
 );
 
 -- 2. Counts open sessions per zone (occupancy.test.ts: "counts open sessions per zone").
@@ -107,9 +114,9 @@ select pg_temp.entry('00000000-0000-0000-0000-00000000ee01', pg_temp.sid(22), '2
 select pg_temp.exit_ev(pg_temp.sid(20), '2026-01-01 10:14:00+00'); -- after
 select is(pg_temp.z1_count(), 5, 'baseline + entries after it - exits after it = 5');
 select is(
-  (select baseline_at from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01'),
+  (select as_of from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01'),
   '2026-01-01 10:10:00+00'::timestamptz,
-  'baseline_at reports the ZONE_COUNT device_time'
+  'as_of reports the ZONE_COUNT device_time'
 );
 
 -- 8. Ignores events at or before the baseline: a session entered and exited before/at the baseline moves nothing.
@@ -127,9 +134,9 @@ select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 1, 1, '2026-01
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 7, 7, '2026-01-01 10:10:00+00');
 select is(pg_temp.z1_count(), 1, 'the latest baseline by device_time wins');
 select is(
-  (select baseline_at from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01'),
+  (select as_of from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01'),
   '2026-01-01 10:20:00+00'::timestamptz,
-  'baseline_at reflects the latest device_time, not insertion order'
+  'as_of reflects the latest device_time, not insertion order'
 );
 
 -- 10. An entry and exit, both strictly after the baseline, cancel out (net zero change).
@@ -167,9 +174,9 @@ select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 3, 3, '2026-01
 select pg_temp.zone_count('00000000-0000-0000-0000-00000000ee01', 9, 9, now() + interval '10 minutes');
 select is(pg_temp.z1_count(), 3, 'a future-dated ZONE_COUNT is dropped, not used as the baseline');
 select is(
-  (select baseline_at from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01'),
+  (select as_of from public.v_zone_now where zone_id = '00000000-0000-0000-0000-00000000ee01'),
   '2026-01-01 10:01:00+00'::timestamptz,
-  'baseline_at still reports the real (past) baseline, not the future one'
+  'as_of still reports the real (past) baseline, not the future one'
 );
 
 -- 15. A session that both enters and exits entirely after the baseline, more than once, never double-subtracts

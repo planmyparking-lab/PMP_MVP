@@ -41,18 +41,21 @@
 -- WHAT IS DELIBERATELY NOT PORTED (no column or mechanism exists here for it):
 --   - occupancy.ts's `warnings` array (NEGATIVE, OVER_CAPACITY, STALE_BASELINE, ORPHAN_EXIT, FUTURE_EVENT_IGNORED).
 --     Nothing in the Console (CON-04 occupancyBand.ts, CON-05) consumes per-zone warnings today; inventing a column
---     for them is scope no specification asks for. `baseline_at` is exposed (see columns below) so a future caller
---     can derive STALE_BASELINE itself (now() - baseline_at) without this view re-deciding a staleness threshold.
+--     for them is scope no specification asks for. `as_of` is exposed (see columns below) so a future caller
+--     can derive STALE_BASELINE itself (now() - as_of) without this view re-deciding a staleness threshold.
 --   - occupancy.ts's MISSING_ZONE_CONFIG error. A view cannot return an error; an ENTRY payload naming a zone_id that
 --     is not a real row in `zones` (data corruption -- zone_id is not a foreign key, since it lives inside payload
 --     jsonb) simply contributes to no zone's count here. This is an accepted, undefined edge case, not a decision
 --     anyone was asked to make.
---   - rawCount (the unclamped count). Nothing currently needs it; `count` (clamped at 0) is what occupancyBand.ts's
+--   - rawCount (the unclamped count). Nothing currently needs it; `occupied` (clamped at 0) is what occupancyBand.ts's
 --     comment says this view supplies.
 --
--- COLUMNS: v_zone_now(facility_id uuid, zone_id uuid, capacity integer, count integer, baseline_at timestamptz).
--- One row per zone that exists in `zones`, always (even a zone with zero vehicles and no baseline reads count 0,
--- baseline_at null) -- unlike v_hourly/v_daily_kpis, which produce no row for an inactive period, a zone is a
+-- COLUMNS: v_zone_now(facility_id uuid, zone_id uuid, zone_name text, capacity integer, occupied integer,
+-- as_of timestamptz) -- matching the contract in member-04-akanksha.md's CLD-05 spec and member-03-anamika.md's
+-- CON-04 consumer contract (IC-07) exactly (Akanksha's PR #105 review: the first version of this view used
+-- count/baseline_at and had no zone_name column at all).
+-- One row per zone that exists in `zones`, always (even a zone with zero vehicles and no baseline reads occupied 0,
+-- as_of null) -- unlike v_hourly/v_daily_kpis, which produce no row for an inactive period, a zone is a
 -- configured, persistent thing, not a period, so "no data yet" is a real zero, not a missing row.
 --
 -- NO FACILITY-TIMEZONE DEPENDENCY. Unlike v_hourly/v_daily_kpis, occupancy is instantaneous, not calendar-bucketed:
@@ -142,6 +145,7 @@ session_zone_stats as (
 )
 select z.facility_id,
        z.id as zone_id,
+       z.name as zone_name,
        z.capacity,
        -- Cast to integer: count(*) filter(...) (entered_since_baseline, exited_since_baseline, open_now) is bigint,
        -- which would otherwise make this column bigint too, contradicting the documented column contract above and
@@ -151,8 +155,13 @@ select z.facility_id,
               then b.counted + coalesce(zs.entered_since_baseline, 0) - coalesce(zs.exited_since_baseline, 0)
               else coalesce(zs.open_now, 0)
          end,
-         0)::integer as count,
-       b.baseline_at
+         0)::integer as occupied,
+       -- as_of: the latest ZONE_COUNT baseline's own device_time, same value the column was called baseline_at
+       -- before this rename (OQ-A7 contract fix). It is null whenever a zone has no baseline yet -- open question:
+       -- CON-04's "as of" label (member-03-anamika.md line 113) may want this to always carry a freshness value
+       -- (e.g. the latest contributing event's device_time) rather than null in that case; not changed here without
+       -- confirmation (OQ-81, docs/team/open-questions-and-assumptions.md).
+       b.baseline_at as as_of
 from public.zones z
 left join baselines b on b.facility_id = z.facility_id and b.zone_id = z.id
 left join session_zone_stats zs on zs.facility_id = z.facility_id and zs.zone_id = z.id;
