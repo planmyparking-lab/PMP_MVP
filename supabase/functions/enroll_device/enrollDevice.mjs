@@ -23,24 +23,6 @@ export function parseEnrollRequest(body) {
   return { code, deviceName };
 }
 
-/**
- * Pure sliding-window decision for the per-IP limiter: given the existing {windowStart, attemptCount} row (or
- * null) and the current time, returns the state to persist and whether this attempt is allowed. A window resets
- * once it is older than IP_WINDOW_MS rather than being topped up forever, so one brief burst does not permanently
- * brand an IP.
- */
-export function nextIpWindow(existing, nowMs) {
-  if (!existing || nowMs - existing.windowStart.getTime() >= IP_WINDOW_MS) {
-    return { windowStart: new Date(nowMs), attemptCount: 1, allowed: true };
-  }
-  const attemptCount = existing.attemptCount + 1;
-  return {
-    windowStart: existing.windowStart,
-    attemptCount,
-    allowed: attemptCount <= IP_RATE_LIMIT,
-  };
-}
-
 function json(status, body) {
   return { status, body };
 }
@@ -59,9 +41,18 @@ function toBase64(bytes) {
  *   - randomUuid(): a fresh device id
  *   - now(): the current time
  *   - log(line): structured logging, never a credential or the plaintext code
- *   - ip.get(ipHash) / ip.upsert(ipHash, state): the per-IP attempt window (enrollment_ip_attempts)
- *   - db.claimCode(codeHash): calls claim_enrollment_code(); returns the claimed row or null
- *   - db.burnCode(id) / db.releaseCode(id): the two terminal states after a claim
+ *   - ip.recordAttempt(ipHash): atomically records one attempt against the per-IP window
+ *     (enrollment_ip_attempts, via record_enrollment_attempt()) and returns whether it is still allowed -- one
+ *     DB round trip, no read-then-write race between concurrent requests from the same IP (Akanksha's PR #106
+ *     review: the previous get-then-upsert could let two concurrent requests both read the same count and both
+ *     write it incremented once, silently admitting more than the limit).
+ *   - db.claimCode(codeHash): calls claim_enrollment_code(); returns the claimed row (including reserved_at,
+ *     the reservation token used below) or null
+ *   - db.burnCode(id, reservedAt) / db.releaseCode(id, reservedAt): the two terminal states after a claim.
+ *     reservedAt is the token returned by claimCode: a compare-and-swap guard (Akanksha's PR #106 review:
+ *     "reservation ownership") -- a call still mid-flight after its own 30-second reservation has lapsed, with
+ *     a different caller having since reclaimed the same code, must not blindly release or burn that newer
+ *     claim. Both report whether they actually matched a row.
  *   - db.insertDevice({id, facilityId, name, authUserId}): the devices row (service-role insert; see 0010_rls.sql)
  *   - authAdmin.createUser({email, password, appMetadata}) / authAdmin.deleteUser(id): the Supabase Auth admin API
  */
@@ -70,13 +61,8 @@ export async function handleEnrollRequest(body, clientIp, deps) {
   if (!parsed) return json(400, { error: "bad_request" });
 
   const ipHash = deps.hash(clientIp ?? "");
-  const existingIp = await deps.ip.get(ipHash);
-  const ipWindow = nextIpWindow(existingIp, deps.now().getTime());
-  await deps.ip.upsert(ipHash, {
-    windowStart: ipWindow.windowStart,
-    attemptCount: ipWindow.attemptCount,
-  });
-  if (!ipWindow.allowed) {
+  const ipAllowed = await deps.ip.recordAttempt(ipHash);
+  if (!ipAllowed) {
     deps.log({ event: "enroll_device_rate_limited" });
     return json(429, { error: "RATE_LIMITED" });
   }
@@ -93,6 +79,17 @@ export async function handleEnrollRequest(body, clientIp, deps) {
   const password = toBase64(deps.randomBytes(32));
   const appMetadata = { role: "device", device_id: deviceId, facility_id: claimed.facility_id };
 
+  // releaseCode/burnCode below are CAS'd on claimed.reserved_at (see the deps doc comment above): if this call's
+  // own reservation has since lapsed and been reclaimed by someone else, matched comes back false and this call
+  // must not touch that newer claim's row at all -- there is nothing more to safely do about our own claim at
+  // that point, so this only logs, it never retries or escalates to a 500 the caller hasn't already gotten.
+  const releaseOwnClaim = async () => {
+    const matched = await deps.db.releaseCode(claimed.id, claimed.reserved_at);
+    if (!matched) {
+      deps.log({ event: "enroll_device_reservation_already_moved_on", codeId: claimed.id });
+    }
+  };
+
   let authUser;
   try {
     authUser = await deps.authAdmin.createUser({ email, password, appMetadata });
@@ -101,7 +98,7 @@ export async function handleEnrollRequest(body, clientIp, deps) {
       event: "enroll_device_auth_create_failed",
       message: e instanceof Error ? e.message : "error",
     });
-    await deps.db.releaseCode(claimed.id);
+    await releaseOwnClaim();
     return json(500, { error: "enroll_failed" });
   }
 
@@ -129,11 +126,28 @@ export async function handleEnrollRequest(body, clientIp, deps) {
         message: cleanupError instanceof Error ? cleanupError.message : "error",
       });
     }
-    await deps.db.releaseCode(claimed.id);
+    await releaseOwnClaim();
     return json(500, { error: "enroll_failed" });
   }
 
-  await deps.db.burnCode(claimed.id);
+  // The device (auth user + devices row) is now fully created -- that has already succeeded, so a failure to
+  // burn the code must not turn into a 500: doing so would make a working device look failed to the caller,
+  // inviting a retry that creates a second device. It is logged loudly instead: the code may become claimable
+  // again when its 30-second reservation lapses, which is a real (if narrow) gap, but one for ops to catch via
+  // this log line, not something this request can fix after the fact.
+  try {
+    const matched = await deps.db.burnCode(claimed.id, claimed.reserved_at);
+    if (!matched) {
+      deps.log({ event: "enroll_device_burn_lost_race", codeId: claimed.id, deviceId });
+    }
+  } catch (e) {
+    deps.log({
+      event: "enroll_device_burn_failed",
+      codeId: claimed.id,
+      deviceId,
+      message: e instanceof Error ? e.message : "error",
+    });
+  }
   deps.log({ event: "enroll_device_succeeded", deviceId, facilityId: claimed.facility_id });
   return json(200, { device_id: deviceId, email, password, facility_id: claimed.facility_id });
 }

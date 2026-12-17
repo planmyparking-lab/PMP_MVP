@@ -4,7 +4,7 @@
 -- since service_role bypasses RLS the same way; this file only exercises the SQL side (0020), not enrollDevice.mjs
 -- (covered separately by supabase/functions/enroll_device/enrollDevice.test.mjs).
 begin;
-select plan(19);
+select plan(33);
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-00000000f001', 'owner@test.invalid'),
@@ -119,6 +119,39 @@ select is(has_function_privilege('authenticated', 'public.create_enrollment_code
 select is((select count(*) from information_schema.table_privileges
            where table_name = 'enrollment_ip_attempts' and grantee in ('anon', 'authenticated')),
   0::bigint, 'no application role can read or write enrollment_ip_attempts directly (service role only)');
+
+-- record_enrollment_attempt: the atomic per-IP limiter (Akanksha's PR #106 review: "concurrent rate-limit
+-- requests" -- the previous Edge-Function-side get-then-upsert raced; this closes it with one UPSERT) ----------
+select is(public.record_enrollment_attempt('ip-a', 600000, 5), true,
+  'a fresh IP''s first attempt is allowed');
+select is((select attempt_count from public.enrollment_ip_attempts where ip_hash = 'ip-a'), 1,
+  'the first attempt starts the window at count 1');
+
+select is(public.record_enrollment_attempt('ip-a', 600000, 5), true, '2nd attempt, still allowed');
+select is(public.record_enrollment_attempt('ip-a', 600000, 5), true, '3rd attempt, still allowed');
+select is(public.record_enrollment_attempt('ip-a', 600000, 5), true, '4th attempt, still allowed');
+select is(public.record_enrollment_attempt('ip-a', 600000, 5), true, '5th attempt, still at the limit, allowed');
+select is(public.record_enrollment_attempt('ip-a', 600000, 5), false,
+  '6th attempt within the window is rate-limited');
+select is((select attempt_count from public.enrollment_ip_attempts where ip_hash = 'ip-a'), 6,
+  'attempt_count keeps counting past the limit (so a sustained attacker stays blocked, not reset)');
+
+-- a window reset: force window_start into the past, past the 10-minute default, and confirm it starts over ------
+update public.enrollment_ip_attempts set window_start = now() - interval '11 minutes' where ip_hash = 'ip-a';
+select is(public.record_enrollment_attempt('ip-a', 600000, 5), true,
+  'once the window has elapsed, the same IP is allowed again, not permanently blocked');
+select is((select attempt_count from public.enrollment_ip_attempts where ip_hash = 'ip-a'), 1,
+  'a reset window starts the count over at 1, not topped up from the old one');
+
+-- a different IP has its own independent window ------------------------------------------------------------
+select is(public.record_enrollment_attempt('ip-b', 600000, 5), true, 'a different IP starts its own fresh window');
+select is((select attempt_count from public.enrollment_ip_attempts where ip_hash = 'ip-b'), 1,
+  'ip-b''s count is independent of ip-a''s');
+
+select is(has_function_privilege('authenticated', 'public.record_enrollment_attempt(text, bigint, int)', 'EXECUTE'),
+  false, 'authenticated cannot call record_enrollment_attempt -- only the service role (the Edge Function) may');
+select is(has_function_privilege('anon', 'public.record_enrollment_attempt(text, bigint, int)', 'EXECUTE'),
+  false, 'anon cannot call record_enrollment_attempt');
 
 select * from finish();
 rollback;

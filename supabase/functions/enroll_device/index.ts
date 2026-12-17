@@ -3,7 +3,7 @@
 // NOT RUN LOCALLY: this repository's local stack has no Edge runtime, so this file is unverified. See README.md.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
-import { handleEnrollRequest } from "./enrollDevice.mjs";
+import { IP_RATE_LIMIT, IP_WINDOW_MS, handleEnrollRequest } from "./enrollDevice.mjs";
 
 declare const Deno: {
   env: { get(name: string): string | undefined };
@@ -16,13 +16,20 @@ const need = (name: string): string => {
   return value;
 };
 
-// Supabase's edge runtime forwards the original caller's address in this header; it is not attacker-controlled
-// the way an arbitrary X-Forwarded-For from the public Internet would be, because the platform sets it, the
-// function never sees a direct connection from the caller otherwise, and nothing upstream of the platform is
-// a hop this function trusts. This is the "trusted client-IP source" Akanksha's review asked for, as opposed to
-// trusting *any* forwarded header a caller could set arbitrarily.
+// Supabase's edge runtime appends the connecting address to this header rather than replacing it, the same as
+// any standard reverse proxy: a caller is free to send its own X-Forwarded-For with arbitrary values prepended,
+// but cannot alter what the platform's own hop appends after them. So the trustworthy entry is the LAST one in
+// the list -- the one closest to this function -- never the first, which is exactly what a caller controls.
+// Akanksha's PR #106 review flagged the previous `.split(",")[0]` as trusting a client-provided forwarded IP:
+// taking the first entry takes whatever the caller put there.
 function clientIp(req: Request): string {
-  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (!forwarded) return "unknown";
+  const hops = forwarded
+    .split(",")
+    .map((h) => h.trim())
+    .filter(Boolean);
+  return hops.length > 0 ? hops[hops.length - 1] : "unknown";
 }
 
 Deno.serve(async (req) => {
@@ -46,21 +53,17 @@ Deno.serve(async (req) => {
     now: () => new Date(),
     log: (line: Record<string, unknown>) => console.log(JSON.stringify(line)),
     ip: {
-      async get(ipHash: string) {
-        const { data } = await supabase
-          .from("enrollment_ip_attempts")
-          .select("window_start, attempt_count")
-          .eq("ip_hash", ipHash)
-          .maybeSingle();
-        if (!data) return null;
-        return { windowStart: new Date(data.window_start), attemptCount: data.attempt_count };
-      },
-      async upsert(ipHash: string, state: { windowStart: Date; attemptCount: number }) {
-        await supabase.from("enrollment_ip_attempts").upsert({
-          ip_hash: ipHash,
-          window_start: state.windowStart.toISOString(),
-          attempt_count: state.attemptCount,
+      // Single atomic DB round trip (record_enrollment_attempt(), 0020) -- no client-side read-then-write, so
+      // concurrent requests from the same IP cannot race each other into both being admitted (Akanksha's PR #106
+      // review).
+      async recordAttempt(ipHash: string) {
+        const { data, error } = await supabase.rpc("record_enrollment_attempt", {
+          p_ip_hash: ipHash,
+          p_window_ms: IP_WINDOW_MS,
+          p_limit: IP_RATE_LIMIT,
         });
+        if (error) throw new Error("record_enrollment_attempt failed");
+        return data as boolean;
       },
     },
     db: {
@@ -69,21 +72,30 @@ Deno.serve(async (req) => {
           p_code_hash: codeHash,
         });
         if (error) throw new Error("claim_enrollment_code failed");
-        return data as { id: string; facility_id: string } | null;
+        return data as { id: string; facility_id: string; reserved_at: string } | null;
       },
-      async burnCode(id: string) {
-        const { error } = await supabase
+      // Compare-and-swap on reserved_at (the token claimCode returned): only matches this call's own, still-live
+      // reservation, never a different claim that has since taken over the same row (Akanksha's PR #106 review:
+      // "reservation ownership"). Returns whether a row actually matched, so the caller can tell the two apart.
+      async burnCode(id: string, reservedAt: string) {
+        const { data, error } = await supabase
           .from("enrollment_codes")
           .update({ used_at: new Date().toISOString() })
-          .eq("id", id);
+          .eq("id", id)
+          .eq("reserved_at", reservedAt)
+          .select("id");
         if (error) throw new Error("enrollment_codes burn failed");
+        return (data?.length ?? 0) > 0;
       },
-      async releaseCode(id: string) {
-        const { error } = await supabase
+      async releaseCode(id: string, reservedAt: string) {
+        const { data, error } = await supabase
           .from("enrollment_codes")
           .update({ reserved_at: null })
-          .eq("id", id);
+          .eq("id", id)
+          .eq("reserved_at", reservedAt)
+          .select("id");
         if (error) throw new Error("enrollment_codes release failed");
+        return (data?.length ?? 0) > 0;
       },
       async insertDevice(device: {
         id: string;

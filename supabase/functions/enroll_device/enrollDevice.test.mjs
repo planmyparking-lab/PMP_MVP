@@ -3,20 +3,26 @@ import { test } from "node:test";
 import {
   CODE_PATTERN,
   DEVICE_EMAIL_DOMAIN,
-  IP_RATE_LIMIT,
   handleEnrollRequest,
-  nextIpWindow,
   parseEnrollRequest,
 } from "./enrollDevice.mjs";
 
 const FACILITY = "0190a000-0000-7000-8000-000000000001";
-const CLAIMED = { id: "0190a000-0000-7000-8000-0000000000c1", facility_id: FACILITY };
+const CLAIMED = {
+  id: "0190a000-0000-7000-8000-0000000000c1",
+  facility_id: FACILITY,
+  reserved_at: "2026-12-11T00:00:00.000Z",
+};
 
 function setup({
   claimed = CLAIMED,
   insertFails = false,
   authCreateFails = false,
   authDeleteFails = false,
+  ipAllowed = true,
+  burnMatches = true,
+  burnFails = false,
+  releaseMatches = true,
 } = {}) {
   const calls = {
     released: [],
@@ -24,7 +30,7 @@ function setup({
     deletedAuthUsers: [],
     inserted: [],
     logs: [],
-    ipUpserts: [],
+    ipAttempts: [],
   };
   const deps = {
     hash: (text) => `hash(${text})`,
@@ -33,22 +39,23 @@ function setup({
     now: () => new Date("2026-12-11T00:00:00.000Z"),
     log: (line) => calls.logs.push(line),
     ip: {
-      async get() {
-        return null; // fresh window by default; rate-limit test overrides this
-      },
-      async upsert(ipHash, state) {
-        calls.ipUpserts.push({ ipHash, state });
+      async recordAttempt(ipHash) {
+        calls.ipAttempts.push(ipHash);
+        return ipAllowed;
       },
     },
     db: {
       async claimCode() {
         return claimed;
       },
-      async burnCode(id) {
-        calls.burned.push(id);
+      async burnCode(id, reservedAt) {
+        calls.burned.push({ id, reservedAt });
+        if (burnFails) throw new Error("burn failed");
+        return burnMatches;
       },
-      async releaseCode(id) {
-        calls.released.push(id);
+      async releaseCode(id, reservedAt) {
+        calls.released.push({ id, reservedAt });
+        return releaseMatches;
       },
       async insertDevice(device) {
         if (insertFails) throw new Error("insert failed");
@@ -102,37 +109,18 @@ test("CODE_PATTERN matches the Gate app's ENROLL_CODE regex exactly", () => {
   assert.equal(CODE_PATTERN.source, /^[A-Za-z0-9._:-]+$/.source);
 });
 
-test("nextIpWindow starts a fresh window with one attempt when there is no prior state", () => {
-  const next = nextIpWindow(null, Date.now());
-  assert.deepEqual(next, { windowStart: next.windowStart, attemptCount: 1, allowed: true });
-});
-
-test("nextIpWindow resets once the window has elapsed", () => {
-  const nowMs = Date.now();
-  const existing = { windowStart: new Date(nowMs - 11 * 60 * 1000), attemptCount: 5 };
-  const next = nextIpWindow(existing, nowMs);
-  assert.equal(next.attemptCount, 1);
-  assert.equal(next.allowed, true);
-});
-
-test("nextIpWindow blocks once the limit is exceeded within the window", () => {
-  const nowMs = Date.now();
-  const existing = { windowStart: new Date(nowMs), attemptCount: IP_RATE_LIMIT };
-  const next = nextIpWindow(existing, nowMs);
-  assert.equal(next.attemptCount, IP_RATE_LIMIT + 1);
-  assert.equal(next.allowed, false);
-});
-
 test("handleEnrollRequest rejects a malformed body before touching the IP limiter or the code", async () => {
   const { deps, calls } = setup();
   const result = await handleEnrollRequest({ code: "" }, "1.2.3.4", deps);
   assert.deepEqual(result, { status: 400, body: { error: "bad_request" } });
-  assert.deepEqual(calls.ipUpserts, []);
+  assert.deepEqual(calls.ipAttempts, []);
 });
 
 test("handleEnrollRequest answers RATE_LIMITED without ever looking at the code once the IP is over the limit", async () => {
-  const { deps, calls } = setup();
-  deps.ip.get = async () => ({ windowStart: deps.now(), attemptCount: IP_RATE_LIMIT });
+  // The limiter itself is now a single atomic DB call (record_enrollment_attempt(), 0020); this only checks that
+  // handleEnrollRequest reacts correctly to its boolean answer, not the sliding-window arithmetic, which is
+  // pgTAP-tested at the SQL level (enroll_device.test.sql) where the race it closes actually lives.
+  const { deps, calls } = setup({ ipAllowed: false });
   const result = await handleEnrollRequest(
     { code: "ab12cd34ef56", device_name: "Gate 1" },
     "1.2.3.4",
@@ -166,7 +154,7 @@ test("handleEnrollRequest succeeds end to end: creates the auth user, the device
     `device-0190a000-0000-7000-8000-0000000000d1@${DEVICE_EMAIL_DOMAIN}`,
   );
   assert.equal(typeof result.body.password, "string");
-  assert.deepEqual(calls.burned, [CLAIMED.id]);
+  assert.deepEqual(calls.burned, [{ id: CLAIMED.id, reservedAt: CLAIMED.reserved_at }]);
   assert.deepEqual(calls.released, []);
   assert.equal(calls.inserted[0].authUserId, "auth-user-1");
   assert.deepEqual(calls.inserted[0], {
@@ -185,7 +173,7 @@ test("handleEnrollRequest releases the code and never burns it if the auth user 
     deps,
   );
   assert.equal(result.status, 500);
-  assert.deepEqual(calls.released, [CLAIMED.id]);
+  assert.deepEqual(calls.released, [{ id: CLAIMED.id, reservedAt: CLAIMED.reserved_at }]);
   assert.deepEqual(calls.burned, []);
 });
 
@@ -198,7 +186,7 @@ test("handleEnrollRequest compensates by deleting the auth user if the devices i
   );
   assert.equal(result.status, 500);
   assert.deepEqual(calls.deletedAuthUsers, ["auth-user-1"]);
-  assert.deepEqual(calls.released, [CLAIMED.id]);
+  assert.deepEqual(calls.released, [{ id: CLAIMED.id, reservedAt: CLAIMED.reserved_at }]);
   assert.deepEqual(calls.burned, []);
 });
 
@@ -210,8 +198,45 @@ test("handleEnrollRequest still releases the code and logs loudly if the compens
     deps,
   );
   assert.equal(result.status, 500);
-  assert.deepEqual(calls.released, [CLAIMED.id]);
+  assert.deepEqual(calls.released, [{ id: CLAIMED.id, reservedAt: CLAIMED.reserved_at }]);
   assert.ok(calls.logs.some((line) => line.event === "enroll_device_orphaned_auth_user"));
+});
+
+test("handleEnrollRequest logs but does not fail the request if releaseCode's reservation already moved on", async () => {
+  // The CAS lost: this call's own 30-second reservation had already lapsed and a different, newer claim holds
+  // the row now. There is nothing more this call can safely do about its own (already-failed) attempt.
+  const { deps, calls } = setup({ authCreateFails: true, releaseMatches: false });
+  const result = await handleEnrollRequest(
+    { code: "ab12cd34ef56", device_name: "Gate 1" },
+    "1.2.3.4",
+    deps,
+  );
+  assert.equal(result.status, 500);
+  assert.ok(calls.logs.some((line) => line.event === "enroll_device_reservation_already_moved_on"));
+});
+
+test("handleEnrollRequest still returns 200 if burnCode loses the compare-and-swap race after a successful enroll", async () => {
+  // The device (auth user + devices row) was already fully created by this point; a lost race or a failed burn
+  // must not turn a working enrollment into a 500 (Akanksha's PR #106 review: reservation ownership / cleanup).
+  const { deps, calls } = setup({ burnMatches: false });
+  const result = await handleEnrollRequest(
+    { code: "ab12cd34ef56", device_name: "Gate 1" },
+    "1.2.3.4",
+    deps,
+  );
+  assert.equal(result.status, 200);
+  assert.ok(calls.logs.some((line) => line.event === "enroll_device_burn_lost_race"));
+});
+
+test("handleEnrollRequest still returns 200 if burnCode itself throws after a successful enroll", async () => {
+  const { deps, calls } = setup({ burnFails: true });
+  const result = await handleEnrollRequest(
+    { code: "ab12cd34ef56", device_name: "Gate 1" },
+    "1.2.3.4",
+    deps,
+  );
+  assert.equal(result.status, 200);
+  assert.ok(calls.logs.some((line) => line.event === "enroll_device_burn_failed"));
 });
 
 test("handleEnrollRequest never logs the plaintext code or the generated password", async () => {

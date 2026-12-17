@@ -130,3 +130,40 @@ create table public.enrollment_ip_attempts (
 
 alter table public.enrollment_ip_attempts enable row level security;
 revoke all on table public.enrollment_ip_attempts from anon, authenticated;
+
+-- Atomically records one attempt from an IP and reports whether it is still within the limit, in a single
+-- INSERT ... ON CONFLICT statement -- same race-safety story as claim_enrollment_code above (one row-lock,
+-- not a read-then-write from the caller). Akanksha's PR #106 review flagged the original Edge-Function-side
+-- get-then-upsert as a TOCTOU race: two concurrent requests from the same IP could both read attempt_count=4,
+-- both compute 5, and both write 5, silently admitting more than p_limit attempts. Doing the read-modify-write
+-- as one statement here closes that race.
+create function public.record_enrollment_attempt(p_ip_hash text, p_window_ms bigint, p_limit int)
+returns boolean
+    language plpgsql
+    security definer
+    set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+    v_attempt_count int;
+begin
+    insert into public.enrollment_ip_attempts (ip_hash, window_start, attempt_count)
+        values (p_ip_hash, now(), 1)
+    on conflict (ip_hash) do update
+        set window_start = case
+              when public.enrollment_ip_attempts.window_start <= now() - make_interval(secs => p_window_ms / 1000.0)
+                then now()
+              else public.enrollment_ip_attempts.window_start
+            end,
+            attempt_count = case
+              when public.enrollment_ip_attempts.window_start <= now() - make_interval(secs => p_window_ms / 1000.0)
+                then 1
+              else public.enrollment_ip_attempts.attempt_count + 1
+            end
+    returning attempt_count into v_attempt_count;
+    return v_attempt_count <= p_limit;
+end;
+$$;
+
+revoke all on function public.record_enrollment_attempt(text, bigint, int) from public, anon, authenticated;
+-- No grant to authenticated or anon: only the service-role key (the Edge Function) calls this, same as
+-- claim_enrollment_code above.
