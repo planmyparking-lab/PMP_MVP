@@ -2,10 +2,12 @@
 // Regenerate after every merged migration: see README.md in this folder.
 //
 // EXCEPTION: enrollment_codes' attempt_count/reserved_at columns, the enrollment_ip_attempts table, and the
-// claim_enrollment_code/create_enrollment_code functions (migration 0020) were added by hand, not by the CLI --
-// no Docker daemon was available to run a real regeneration. Written to match scripts/check-db-types.mjs's
-// presence check and the existing Supabase CLI conventions (SetofOptions for claim_enrollment_code, which returns
-// a real enrollment_codes row; a plain array Returns for create_enrollment_code's anonymous RETURNS TABLE shape).
+// claim_enrollment_code/create_enrollment_code/record_enrollment_attempt functions (migration 0020) were added
+// by hand, not by the CLI -- no Docker daemon was available to run a real regeneration. Written to match
+// scripts/check-db-types.mjs's presence check and the existing Supabase CLI conventions (SetofOptions for
+// claim_enrollment_code, which returns a real enrollment_codes row; a plain array Returns for
+// create_enrollment_code's anonymous RETURNS TABLE shape; a plain boolean Returns for
+// record_enrollment_attempt, added later for the atomic per-IP limiter, Akanksha's PR #106 review).
 // Re-run the real `supabase gen types` command (README.md) once Docker is available, to confirm this by-hand
 // addition matches the CLI's actual output.
 
@@ -893,6 +895,10 @@ export type Database = {
       pbkdf2_hmac_sha256: {
         Args: { p_iterations: number; p_key_length: number; p_password: string; p_salt: string };
         Returns: string;
+      };
+      record_enrollment_attempt: {
+        Args: { p_ip_hash: string; p_limit: number; p_window_ms: number };
+        Returns: boolean;
       };
       report_data: {
         Args: { p_facility_id: string; p_from: string; p_secret: string; p_to: string };
