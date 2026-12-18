@@ -53,7 +53,9 @@ function toBase64(bytes) {
  *     "reservation ownership") -- a call still mid-flight after its own 30-second reservation has lapsed, with
  *     a different caller having since reclaimed the same code, must not blindly release or burn that newer
  *     claim. Both report whether they actually matched a row.
- *   - db.insertDevice({id, facilityId, name, authUserId}): the devices row (service-role insert; see 0010_rls.sql)
+ *   - db.insertDevice({id, facilityId, name, authUserId}) / db.deleteDevice(id): the devices row (service-role;
+ *     see 0010_rls.sql). deleteDevice compensates a device this call created but could not safely hand out
+ *     credentials for (the code's burn failed or lost its race -- see below).
  *   - authAdmin.createUser({email, password, appMetadata}) / authAdmin.deleteUser(id): the Supabase Auth admin API
  */
 export async function handleEnrollRequest(body, clientIp, deps) {
@@ -69,7 +71,16 @@ export async function handleEnrollRequest(body, clientIp, deps) {
 
   const codeHash = deps.hash(parsed.code);
   const claimed = await deps.db.claimCode(codeHash);
-  if (!claimed) {
+  // Checks more than truthiness (Akanksha's and Nikhil's PR #106 reviews): a SQL function returning a row type
+  // can come back as a composite with every field null rather than a true SQL NULL, depending on how the client
+  // library surfaces it -- that object is truthy, so a bare `!claimed` would treat a wrong guess as a successful
+  // claim and go on to mint a device with facility_id: null.
+  if (
+    !claimed ||
+    typeof claimed.id !== "string" ||
+    typeof claimed.facility_id !== "string" ||
+    typeof claimed.reserved_at !== "string"
+  ) {
     deps.log({ event: "enroll_device_invalid_code" });
     return json(400, { error: "INVALID_CODE" });
   }
@@ -102,6 +113,33 @@ export async function handleEnrollRequest(body, clientIp, deps) {
     return json(500, { error: "enroll_failed" });
   }
 
+  // Deletes whatever of {devices row, Auth user} this call actually created, best-effort, logging loudly if a
+  // delete itself fails (an orphan at that point is inert -- no devices row means no claims can authenticate as
+  // it -- but worth flagging since nothing else cleans it up). Shared by both failure paths below: the devices
+  // insert failing outright, and burning the code failing or losing its compare-and-swap after a full success.
+  const compensate = async ({ eventPrefix, deviceInserted }) => {
+    if (deviceInserted) {
+      try {
+        await deps.db.deleteDevice(deviceId);
+      } catch (cleanupError) {
+        deps.log({
+          event: `${eventPrefix}_device_row_cleanup_failed`,
+          deviceId,
+          message: cleanupError instanceof Error ? cleanupError.message : "error",
+        });
+      }
+    }
+    try {
+      await deps.authAdmin.deleteUser(authUser.id);
+    } catch (cleanupError) {
+      deps.log({
+        event: `${eventPrefix}_orphaned_auth_user`,
+        authUserId: authUser.id,
+        message: cleanupError instanceof Error ? cleanupError.message : "error",
+      });
+    }
+  };
+
   try {
     await deps.db.insertDevice({
       id: deviceId,
@@ -114,32 +152,21 @@ export async function handleEnrollRequest(body, clientIp, deps) {
       event: "enroll_device_insert_failed",
       message: e instanceof Error ? e.message : "error",
     });
-    try {
-      await deps.authAdmin.deleteUser(authUser.id);
-    } catch (cleanupError) {
-      // The devices insert failed and the compensating delete also failed: authUser.id is now an orphaned
-      // Auth user with no devices row and a password nothing outside this function's own memory ever saw --
-      // inert, not exploitable, but worth a loud log line since nothing else will ever clean it up automatically.
-      deps.log({
-        event: "enroll_device_orphaned_auth_user",
-        authUserId: authUser.id,
-        message: cleanupError instanceof Error ? cleanupError.message : "error",
-      });
-    }
+    await compensate({ eventPrefix: "enroll_device_insert_failed", deviceInserted: false });
     await releaseOwnClaim();
     return json(500, { error: "enroll_failed" });
   }
 
-  // The device (auth user + devices row) is now fully created -- that has already succeeded, so a failure to
-  // burn the code must not turn into a 500: doing so would make a working device look failed to the caller,
-  // inviting a retry that creates a second device. It is logged loudly instead: the code may become claimable
-  // again when its 30-second reservation lapses, which is a real (if narrow) gap, but one for ops to catch via
-  // this log line, not something this request can fix after the fact.
+  // The device (auth user + devices row) now exists, but a one-time code is only meant to produce exactly one
+  // device: if burning it does not clearly succeed, this call cannot tell whether a concurrent call already
+  // reclaimed and is completing (or has completed) enrollment with the same code (Akanksha's and Nikhil's PR
+  // #106 reviews: the earlier version of this function returned 200 here regardless, which let one code enroll
+  // two devices in that race). So both outcomes below delete what THIS call created and fail the request --
+  // the losing side of a race must not also hand out working credentials. On a thrown error the burn's actual
+  // outcome is unknown, so it is treated the same as a lost race, not as a possible success.
+  let burnMatched;
   try {
-    const matched = await deps.db.burnCode(claimed.id, claimed.reserved_at);
-    if (!matched) {
-      deps.log({ event: "enroll_device_burn_lost_race", codeId: claimed.id, deviceId });
-    }
+    burnMatched = await deps.db.burnCode(claimed.id, claimed.reserved_at);
   } catch (e) {
     deps.log({
       event: "enroll_device_burn_failed",
@@ -147,7 +174,15 @@ export async function handleEnrollRequest(body, clientIp, deps) {
       deviceId,
       message: e instanceof Error ? e.message : "error",
     });
+    await compensate({ eventPrefix: "enroll_device_burn_failed", deviceInserted: true });
+    return json(500, { error: "enroll_failed" });
   }
+  if (!burnMatched) {
+    deps.log({ event: "enroll_device_burn_lost_race", codeId: claimed.id, deviceId });
+    await compensate({ eventPrefix: "enroll_device_burn_lost_race", deviceInserted: true });
+    return json(500, { error: "enroll_failed" });
+  }
+
   deps.log({ event: "enroll_device_succeeded", deviceId, facilityId: claimed.facility_id });
   return json(200, { device_id: deviceId, email, password, facility_id: claimed.facility_id });
 }

@@ -18,10 +18,26 @@ const need = (name: string): string => {
 
 // Supabase's edge runtime appends the connecting address to this header rather than replacing it, the same as
 // any standard reverse proxy: a caller is free to send its own X-Forwarded-For with arbitrary values prepended,
-// but cannot alter what the platform's own hop appends after them. So the trustworthy entry is the LAST one in
-// the list -- the one closest to this function -- never the first, which is exactly what a caller controls.
-// Akanksha's PR #106 review flagged the previous `.split(",")[0]` as trusting a client-provided forwarded IP:
-// taking the first entry takes whatever the caller put there.
+// but cannot alter what a trusted hop appends after them. Akanksha's PR #106 review flagged the previous
+// `.split(",")[0]` as trusting a client-provided forwarded IP: taking the first entry takes whatever the caller
+// put there.
+//
+// How many trusted hops actually sit in front of this function is itself unverified (OQ-83, #109's audit): the
+// earlier fix hardcoded "always the last entry", i.e. exactly one trusted proxy, which both Akanksha's and
+// Nikhil's PR #106 reviews flagged as an unverified assumption that fails unfairly, not just insecurely, if
+// wrong -- too low, and an attacker picks its own bucket; too high (if there are actually more hops than
+// assumed), every caller's real IP collapses onto whatever the last trusted hop always sends, sharing one
+// bucket. ENROLL_TRUSTED_PROXY_HOPS makes it a number to measure on staging and set, not guess in code; it
+// counts from the right, so N=1 (the prior hardcoded behavior) still means "last entry".
+const DEFAULT_TRUSTED_PROXY_HOPS = 1;
+
+function trustedProxyHops(): number {
+  const raw = Deno.env.get("ENROLL_TRUSTED_PROXY_HOPS");
+  if (raw === undefined || raw === "") return DEFAULT_TRUSTED_PROXY_HOPS;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : DEFAULT_TRUSTED_PROXY_HOPS;
+}
+
 function clientIp(req: Request): string {
   const forwarded = req.headers.get("x-forwarded-for");
   if (!forwarded) return "unknown";
@@ -29,7 +45,10 @@ function clientIp(req: Request): string {
     .split(",")
     .map((h) => h.trim())
     .filter(Boolean);
-  return hops.length > 0 ? hops[hops.length - 1] : "unknown";
+  const index = hops.length - trustedProxyHops();
+  // Fewer entries than the configured hop count means the header does not reach a real client at all -- do not
+  // fall back to some other entry, which would just be trusting an attacker-controlled value instead.
+  return index >= 0 ? hops[index] : "unknown";
 }
 
 Deno.serve(async (req) => {
@@ -110,6 +129,13 @@ Deno.serve(async (req) => {
           auth_user_id: device.authUserId,
         });
         if (error) throw new Error("devices insert failed");
+      },
+      // Compensates insertDevice when this call's own enrollment cannot complete (enrollDevice.mjs: burning the
+      // code failed or lost its compare-and-swap race) -- deletes the row THIS call just inserted, never a row
+      // a concurrent call may have inserted for the same code.
+      async deleteDevice(id: string) {
+        const { error } = await supabase.from("devices").delete().eq("id", id);
+        if (error) throw new Error("devices delete failed");
       },
     },
     authAdmin: {

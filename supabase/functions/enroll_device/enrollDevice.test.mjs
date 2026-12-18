@@ -19,6 +19,7 @@ function setup({
   insertFails = false,
   authCreateFails = false,
   authDeleteFails = false,
+  deviceDeleteFails = false,
   ipAllowed = true,
   burnMatches = true,
   burnFails = false,
@@ -28,6 +29,7 @@ function setup({
     released: [],
     burned: [],
     deletedAuthUsers: [],
+    deletedDevices: [],
     inserted: [],
     logs: [],
     ipAttempts: [],
@@ -60,6 +62,10 @@ function setup({
       async insertDevice(device) {
         if (insertFails) throw new Error("insert failed");
         calls.inserted.push(device);
+      },
+      async deleteDevice(id) {
+        if (deviceDeleteFails) throw new Error("device delete failed");
+        calls.deletedDevices.push(id);
       },
     },
     authAdmin: {
@@ -199,7 +205,9 @@ test("handleEnrollRequest still releases the code and logs loudly if the compens
   );
   assert.equal(result.status, 500);
   assert.deepEqual(calls.released, [{ id: CLAIMED.id, reservedAt: CLAIMED.reserved_at }]);
-  assert.ok(calls.logs.some((line) => line.event === "enroll_device_orphaned_auth_user"));
+  assert.ok(
+    calls.logs.some((line) => line.event === "enroll_device_insert_failed_orphaned_auth_user"),
+  );
 });
 
 test("handleEnrollRequest logs but does not fail the request if releaseCode's reservation already moved on", async () => {
@@ -215,28 +223,75 @@ test("handleEnrollRequest logs but does not fail the request if releaseCode's re
   assert.ok(calls.logs.some((line) => line.event === "enroll_device_reservation_already_moved_on"));
 });
 
-test("handleEnrollRequest still returns 200 if burnCode loses the compare-and-swap race after a successful enroll", async () => {
-  // The device (auth user + devices row) was already fully created by this point; a lost race or a failed burn
-  // must not turn a working enrollment into a 500 (Akanksha's PR #106 review: reservation ownership / cleanup).
+test("handleEnrollRequest fails and cleans up if burnCode loses the compare-and-swap race after a successful enroll", async () => {
+  // The device (auth user + devices row) was already fully created by this point, but a one-time code must mint
+  // exactly one device: a lost race means a different, concurrent call may hold (or will complete with) the same
+  // code, so THIS call's own device and auth user must not be left standing as a second, equally-working set of
+  // credentials for it (Akanksha's and Nikhil's PR #106 reviews -- the prior 200-regardless behavior let one code
+  // enroll two devices in exactly this race).
   const { deps, calls } = setup({ burnMatches: false });
   const result = await handleEnrollRequest(
     { code: "ab12cd34ef56", device_name: "Gate 1" },
     "1.2.3.4",
     deps,
   );
-  assert.equal(result.status, 200);
+  assert.equal(result.status, 500);
+  assert.deepEqual(result.body, { error: "enroll_failed" });
   assert.ok(calls.logs.some((line) => line.event === "enroll_device_burn_lost_race"));
+  assert.deepEqual(calls.deletedDevices, ["0190a000-0000-7000-8000-0000000000d1"]);
+  assert.deepEqual(calls.deletedAuthUsers, ["auth-user-1"]);
 });
 
-test("handleEnrollRequest still returns 200 if burnCode itself throws after a successful enroll", async () => {
+test("handleEnrollRequest fails and cleans up if burnCode itself throws after a successful enroll", async () => {
+  // The burn's actual outcome is unknown on a thrown error (it may have applied before the error surfaced), so
+  // this is treated the same as a lost race rather than as a possible success.
   const { deps, calls } = setup({ burnFails: true });
   const result = await handleEnrollRequest(
     { code: "ab12cd34ef56", device_name: "Gate 1" },
     "1.2.3.4",
     deps,
   );
-  assert.equal(result.status, 200);
+  assert.equal(result.status, 500);
+  assert.deepEqual(result.body, { error: "enroll_failed" });
   assert.ok(calls.logs.some((line) => line.event === "enroll_device_burn_failed"));
+  assert.deepEqual(calls.deletedDevices, ["0190a000-0000-7000-8000-0000000000d1"]);
+  assert.deepEqual(calls.deletedAuthUsers, ["auth-user-1"]);
+});
+
+test("handleEnrollRequest logs loudly but still fails the request if the burn-failure cleanup itself fails", async () => {
+  const { deps, calls } = setup({
+    burnMatches: false,
+    deviceDeleteFails: true,
+    authDeleteFails: true,
+  });
+  const result = await handleEnrollRequest(
+    { code: "ab12cd34ef56", device_name: "Gate 1" },
+    "1.2.3.4",
+    deps,
+  );
+  assert.equal(result.status, 500);
+  assert.ok(
+    calls.logs.some(
+      (line) => line.event === "enroll_device_burn_lost_race_device_row_cleanup_failed",
+    ),
+  );
+  assert.ok(
+    calls.logs.some((line) => line.event === "enroll_device_burn_lost_race_orphaned_auth_user"),
+  );
+});
+
+test("handleEnrollRequest answers INVALID_CODE if claimCode returns an all-null composite rather than a true null", async () => {
+  // A SQL function returning a row type can surface as a composite with every field null instead of SQL NULL,
+  // depending on the client library -- that object is truthy, so a bare `!claimed` would treat it as a valid
+  // claim and go on to mint a device with facility_id: null (Akanksha's and Nikhil's PR #106 reviews).
+  const { deps, calls } = setup({ claimed: { id: null, facility_id: null, reserved_at: null } });
+  const result = await handleEnrollRequest(
+    { code: "ab12cd34ef56", device_name: "Gate 1" },
+    "1.2.3.4",
+    deps,
+  );
+  assert.deepEqual(result, { status: 400, body: { error: "INVALID_CODE" } });
+  assert.deepEqual(calls.inserted, []);
 });
 
 test("handleEnrollRequest never logs the plaintext code or the generated password", async () => {
