@@ -1,10 +1,16 @@
 -- 0020 (CLD-05, OQ-A7): v_zone_now. Read-only view over events and zones; no table, no function, no data change.
 --
--- OQ-A7 (occupancy definition agreement between SYNC-04 and CLD-05) is resolved by this migration: both sides are now
--- owned by the same person (Afzal), so the agreement is "this view computes exactly what packages/sync-rules/src/
--- occupancy.ts computes for the same facts, with server-side simplifications documented below". T-CLD-05-U2 (the
--- acceptance test requiring v_zone_now to equal occupancy.ts on shared fixtures) is covered by
--- supabase/tests/v_zone_now.test.sql, which ports occupancy.test.ts's scenarios.
+-- OQ-A7 (occupancy definition agreement between SYNC-04 and CLD-05) is NOT resolved by this migration. An earlier
+-- version of this comment claimed it was, on the basis that both sides are implemented by the same person (Afzal) --
+-- Akanksha's and Nikhil's PR #105 reviews correctly rejected that as sufficient evidence of agreement: CLD-05 remains
+-- Akanksha's task (docs/team/README.md, the member sheets), and the occupancy definition becomes the Console's own
+-- number, so her written sign-off is what actually resolves this, not a shared implementer. Tracked as OQ-86 in #109.
+-- What this migration DOES claim, and can show directly: this view computes exactly what packages/sync-rules/src/
+-- occupancy.ts computes for the same facts, with the server-side simplifications documented below, and T-CLD-05-U2
+-- (the acceptance test requiring v_zone_now to equal occupancy.ts on shared fixtures) is covered by
+-- supabase/tests/v_zone_now.test.sql, which ports occupancy.test.ts's scenarios -- Nikhil's review confirms this
+-- reading matches occupancy.ts rule by rule. Akanksha's own agreement that this is the right definition is separate
+-- from, and still needed on top of, that test passing.
 --
 -- WHY THIS IS SIMPLER THAN occupancy.ts. occupancy.ts runs on a single gate phone that has only a partial, possibly
 -- stale view of the world (its own local events plus whatever open_sessions/closedSessions synced down last). That
@@ -71,9 +77,12 @@
 -- Postgres find the few rows of each relevant type for a facility without scanning every PAYMENT/OVERRIDE/SHIFT_*
 -- row too. facility_id is carried through session_zone_stats (grouped by facility_id, zone_id, not zone_id alone) so
 -- a caller's `where facility_id = X` has a column to match against at every join step, not just at the final zones
--- scan -- unlike 0009's measured timings (docs/integrations/cld-05-kpi-views.md section 5), this has not been
--- benchmarked against real data (no Docker daemon in this environment); treat it as a best-effort structure, not a
--- proven number, the same honesty 0009's own unresolved OQ-56 already asks for.
+-- scan. This WAS benchmarked once a local Docker daemon became available: EXPLAIN ANALYZE against a seeded
+-- ~120k-row local database (3 facilities) showed 159ms with a full Seq Scan over every facility's events, because
+-- the facility_id column alone does not make Postgres push the predicate into a twice-read CTE (see the NOT
+-- MATERIALIZED hints below) -- with that fixed, the same query ran in 0.38ms using an Index Scan on this index.
+-- Not yet re-measured under 0009's own k6 load scenario (docs/integrations/cld-05-kpi-views.md section 5); that
+-- gap is still real, the same honesty 0009's own unresolved OQ-56 already asks for.
 create index events_zone_occupancy_idx on public.events (facility_id, type, device_time)
   where type in ('ENTRY', 'EXIT', 'ZONE_COUNT');
 
@@ -166,5 +175,14 @@ from public.zones z
 left join baselines b on b.facility_id = z.facility_id and b.zone_id = z.id
 left join session_zone_stats zs on zs.facility_id = z.facility_id and zs.zone_id = z.id;
 
+-- ACCESS. Same grant shape as 0009's v_hourly/v_daily_kpis: `to authenticated`, with per-row visibility left entirely
+-- to the caller's own RLS through security_invoker (no policy here widens access). This is a Console-only view by
+-- design (member-03-anamika.md: CON-04 reads it as owner or manager) -- a gate device is not an intended caller.
+-- A device happens to pass the `authenticated` grant and zones' own RLS (0010_rls.sql: `zones_select` allows a
+-- device to read its own facility's zones), but `events_select` is owner/manager only (devices read no events,
+-- OQ-58's fail-closed decision), so a device query would not be denied -- it would silently return every zone with
+-- occupied 0, as_of null, since the events-derived CTEs return nothing for it. Flagged by Akanksha's PR #105 review
+-- ("device access"); documented here rather than changed, since narrowing the grant or RLS is a policy decision on
+-- a shared migration, not something to do unilaterally.
 revoke all on table public.v_zone_now from public, anon, authenticated;
 grant select on table public.v_zone_now to authenticated;
