@@ -373,6 +373,12 @@ authorization_url_path = "/oauth/consent"
 # Allow dynamic client registration
 allow_dynamic_registration = false
 
+# verify_jwt stated explicitly rather than left to the platform default (OQ-85, #109's audit): enroll_device is
+# called by the Gate app before it has any session at all (apps/gate/app/(auth)/enroll.tsx), so it cannot send a
+# user JWT and must not require one -- it authenticates the one-time code itself, in enrollDevice.mjs.
+[functions.enroll_device]
+verify_jwt = false
+
 [edge_runtime]
 enabled = true
 # Supported request policies: `oneshot`, `per_worker`.

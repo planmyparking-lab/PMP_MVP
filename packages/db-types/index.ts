@@ -11,6 +11,15 @@
 // v_hourly/v_daily_kpis already show), and updated by hand again when the columns were renamed to match the
 // contract in member-04-akanksha.md/member-03-anamika.md (Akanksha's PR #105 review). Re-run the real
 // `supabase gen types` command (README.md) against a database actually named `postgres` to confirm this matches.
+//
+// EXCEPTION: enrollment_codes' attempt_count/reserved_at columns, the enrollment_ip_attempts table, and the
+// claim_enrollment_code/create_enrollment_code/record_enrollment_attempt functions (migration 0021, renumbered
+// from 0020 per OQ-84 once #105 merged first) were added by hand, not by the CLI, for the same reason as above.
+// Written to match scripts/check-db-types.mjs's presence check and the existing Supabase CLI conventions
+// (SetofOptions for claim_enrollment_code, which returns a real enrollment_codes row; a plain array Returns for
+// create_enrollment_code's anonymous RETURNS TABLE shape; a plain boolean Returns for record_enrollment_attempt,
+// added later for the atomic per-IP limiter, Akanksha's PR #106 review). Re-run the real `supabase gen types`
+// command (README.md) once practical, to confirm this by-hand addition matches the CLI's actual output.
 
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
 
@@ -133,31 +142,37 @@ export type Database = {
       };
       enrollment_codes: {
         Row: {
+          attempt_count: number;
           code_hash: string;
           created_at: string;
           created_by: string | null;
           expires_at: string;
           facility_id: string;
           id: string;
+          reserved_at: string | null;
           used_at: string | null;
         };
         ComputedFields: never;
         Insert: {
+          attempt_count?: number;
           code_hash: string;
           created_at?: string;
           created_by?: string | null;
           expires_at: string;
           facility_id: string;
           id?: string;
+          reserved_at?: string | null;
           used_at?: string | null;
         };
         Update: {
+          attempt_count?: number;
           code_hash?: string;
           created_at?: string;
           created_by?: string | null;
           expires_at?: string;
           facility_id?: string;
           id?: string;
+          reserved_at?: string | null;
           used_at?: string | null;
         };
         Relationships: [
@@ -169,6 +184,25 @@ export type Database = {
             referencedColumns: ["id"];
           },
         ];
+      };
+      enrollment_ip_attempts: {
+        Row: {
+          attempt_count: number;
+          ip_hash: string;
+          window_start: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          attempt_count?: number;
+          ip_hash: string;
+          window_start?: string;
+        };
+        Update: {
+          attempt_count?: number;
+          ip_hash?: string;
+          window_start?: string;
+        };
+        Relationships: [];
       };
       events: {
         Row: {
@@ -833,6 +867,33 @@ export type Database = {
     };
     Functions: {
       bytea_xor: { Args: { a: string; b: string }; Returns: string };
+      claim_enrollment_code: {
+        Args: { p_code_hash: string };
+        Returns: {
+          attempt_count: number;
+          code_hash: string;
+          created_at: string;
+          created_by: string | null;
+          expires_at: string;
+          facility_id: string;
+          id: string;
+          reserved_at: string | null;
+          used_at: string | null;
+        };
+        SetofOptions: {
+          from: "*";
+          to: "enrollment_codes";
+          isOneToOne: true;
+          isSetofReturn: false;
+        };
+      };
+      create_enrollment_code: {
+        Args: { p_facility_id: string };
+        Returns: {
+          code: string;
+          expires_at: string;
+        }[];
+      };
       device_facility: { Args: Record<PropertyKey, never>; Returns: string };
       event_envelope_error: { Args: { item: Json }; Returns: string };
       event_key_path: { Args: { k: string; prefix: string }; Returns: string };
@@ -864,6 +925,10 @@ export type Database = {
       pbkdf2_hmac_sha256: {
         Args: { p_iterations: number; p_key_length: number; p_password: string; p_salt: string };
         Returns: string;
+      };
+      record_enrollment_attempt: {
+        Args: { p_ip_hash: string; p_limit: number; p_window_ms: number };
+        Returns: boolean;
       };
       report_data: {
         Args: { p_facility_id: string; p_from: string; p_secret: string; p_to: string };
