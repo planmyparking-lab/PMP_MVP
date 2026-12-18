@@ -11,6 +11,7 @@ import {
   type LockoutRecord,
 } from "../../src/auth/lockout";
 import { countsTowardLockout, verifyPin } from "../../src/auth/pinAuth";
+import { runPinBenchmark } from "../../src/auth/pinBenchmark";
 import { loginStalenessGate, pinShapeError } from "../../src/auth/pinSession";
 import { createSubmissionGuard } from "../../src/auth/submissionGuard";
 import { useHealth, useI18n } from "../../src/ui/useSyncState";
@@ -48,6 +49,8 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [record, setRecord] = useState<LockoutRecord>(port.lockout.record);
   const [busy, setBusy] = useState(false);
+  const [benchText, setBenchText] = useState<string | null>(null);
+  const [benchRunning, setBenchRunning] = useState(false);
   const submissionGuard = useRef(createSubmissionGuard()).current;
   const [, tick] = useState(0);
   const lockoutReady = port.lockoutLoadStatus === "ready";
@@ -220,6 +223,34 @@ export default function LoginScreen() {
     router.replace("/");
   }
 
+  /** DEV only: time the real PIN check on this phone (T-GATE-09-U2). Uses a fixed test vector, not
+   * any guard's PIN, and never touches the lockout counter. */
+  async function timePinCheck() {
+    if (!DEV_CONTROLS_ENABLED || benchRunning) return;
+    setBenchRunning(true);
+    setBenchText(null);
+    try {
+      const result = await runPinBenchmark(() => performance.now());
+      const line = `PIN check, ${result.runs} runs: median ${Math.round(result.medianMs)} ms, first ${Math.round(result.firstMs)} ms, fastest ${Math.round(result.minMs)} ms, slowest ${Math.round(result.maxMs)} ms`;
+      addLogLine(line, new Date().toISOString());
+      setBenchText(
+        result.allCorrect
+          ? t("login.devBenchResult", {
+              runs: result.runs,
+              median: Math.round(result.medianMs),
+              first: Math.round(result.firstMs),
+              min: Math.round(result.minMs),
+              max: Math.round(result.maxMs),
+            })
+          : t("login.devBenchWrong"),
+      );
+    } catch {
+      setBenchText(t("login.devBenchWrong"));
+    } finally {
+      setBenchRunning(false);
+    }
+  }
+
   async function retryLockoutLoad() {
     const release = submissionGuard.tryAcquire();
     if (release === null) return;
@@ -321,6 +352,16 @@ export default function LoginScreen() {
               onPress={() => simulateWrongPin()}
               disabled={!lockoutReady || locked || busy}
             />
+          </View>
+
+          <View>
+            <BigButton
+              title={benchRunning ? t("login.devBenchBusy") : t("login.devBench")}
+              kind="quiet"
+              onPress={() => void timePinCheck()}
+              disabled={benchRunning}
+            />
+            {benchText !== null && <Note>{benchText}</Note>}
           </View>
         </>
       )}

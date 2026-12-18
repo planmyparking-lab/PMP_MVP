@@ -241,7 +241,11 @@
     "lockoutPersistenceFailed": "The failure count could not be saved securely. Do not continue.",
     "lockoutLoading": "Checking the saved PIN lockout state…",
     "lockoutUnavailable": "The saved PIN lockout state cannot be read or secured. PIN actions are blocked.",
-    "retryLockout": "Retry secure lockout check"
+    "retryLockout": "Retry secure lockout check",
+    "devBench": "DEV: time the PIN check (20 runs)",
+    "devBenchBusy": "Timing…",
+    "devBenchResult": "PIN check, {{runs}} runs: median {{median}} ms (first {{first}} ms, fastest {{min}} ms, slowest {{max}} ms). Target: median under 300 ms.",
+    "devBenchWrong": "The timing run gave a wrong answer, so these numbers cannot be trusted."
   },
   "enroll": {
     "title": "Enroll device",

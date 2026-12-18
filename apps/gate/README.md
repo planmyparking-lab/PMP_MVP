@@ -112,5 +112,9 @@ team has run either yet, so treat the exact steps as untested:
 
 Profiles in `eas.json`: `development` (dev client, dev controls on, internal APK), `preview`
 (release APK for a phone check, **no** dev controls, so login needs real synced staff) and
-`production` (app bundle). Time the PIN check on the phone before trusting it: the sheet's
-target is under 300 ms for one verification (T-GATE-09-U2).
+Time the PIN check on the phone before trusting it: the sheet's target is a median under
+300 ms over 20 verifications (T-GATE-09-U2). The dev seed has no PIN hashes, so in a development
+build the login screen has a button, **"DEV: time the PIN check (20 runs)"**, that runs the real
+`verifyPin` 20 times against a fixed test vector and shows the median, first, fastest and slowest
+time (and writes the same line to the app log). It never touches the lockout counter or a real
+guard's PIN.

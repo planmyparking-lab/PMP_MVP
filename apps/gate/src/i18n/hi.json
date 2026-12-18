@@ -241,7 +241,11 @@
     "lockoutPersistenceFailed": "गलत प्रयास सुरक्षित रूप से सेव नहीं हुआ। आगे न बढ़ें।",
     "lockoutLoading": "सेव की गई PIN लॉकआउट स्थिति जाँची जा रही है…",
     "lockoutUnavailable": "सेव की गई PIN लॉकआउट स्थिति पढ़ी या सुरक्षित नहीं की जा सकी। PIN कार्रवाई बंद है।",
-    "retryLockout": "सुरक्षित लॉकआउट जाँच फिर करें"
+    "retryLockout": "सुरक्षित लॉकआउट जाँच फिर करें",
+    "devBench": "DEV: PIN जाँच का समय नापें (20 बार)",
+    "devBenchBusy": "समय नापा जा रहा है…",
+    "devBenchResult": "PIN जाँच, {{runs}} बार: औसत (median) {{median}} ms (पहली बार {{first}} ms, सबसे तेज़ {{min}} ms, सबसे धीमी {{max}} ms)। लक्ष्य: median 300 ms से कम।",
+    "devBenchWrong": "समय नापने वाली जाँच का नतीजा गलत आया, इसलिए ये आँकड़े भरोसे लायक नहीं हैं।"
   },
   "enroll": {
     "title": "डिवाइस एनरोल",
