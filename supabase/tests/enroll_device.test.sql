@@ -1,7 +1,7 @@
--- pgTAP tests for migration 0020_enroll_device.sql (CLD-03, IC-05). Run with `pnpm test:db`.
+-- pgTAP tests for migration 0021_enroll_device.sql (CLD-03, IC-05). Run with `pnpm test:db`.
 -- Principals are simulated with request.jwt.claims plus SET ROLE, same convention as set_staff_pin.test.sql.
 -- The Edge Function itself (service_role) is simulated here by calling claim_enrollment_code() as the superuser,
--- since service_role bypasses RLS the same way; this file only exercises the SQL side (0020), not enrollDevice.mjs
+-- since service_role bypasses RLS the same way; this file only exercises the SQL side (0021), not enrollDevice.mjs
 -- (covered separately by supabase/functions/enroll_device/enrollDevice.test.mjs).
 begin;
 select plan(33);

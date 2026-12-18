@@ -72,7 +72,7 @@ Deno.serve(async (req) => {
     now: () => new Date(),
     log: (line: Record<string, unknown>) => console.log(JSON.stringify(line)),
     ip: {
-      // Single atomic DB round trip (record_enrollment_attempt(), 0020) -- no client-side read-then-write, so
+      // Single atomic DB round trip (record_enrollment_attempt(), 0021) -- no client-side read-then-write, so
       // concurrent requests from the same IP cannot race each other into both being admitted (Akanksha's PR #106
       // review).
       async recordAttempt(ipHash: string) {

@@ -7,7 +7,7 @@ Edge Function that redeems a one-time enrollment code for device credentials. Ca
 ## What it does
 
 1. Validates `{code, device_name}` against the same charset the Gate app's QR scanner accepts (`apps/gate/app/(auth)/enroll.tsx`'s `ENROLL_CODE`).
-2. Per-IP rate limit (`enrollment_ip_attempts`, migration `0020`): 5 attempts per 10-minute window from one IP, independent of which code is submitted.
+2. Per-IP rate limit (`enrollment_ip_attempts`, migration `0021`): 5 attempts per 10-minute window from one IP, independent of which code is submitted.
 3. Calls `claim_enrollment_code()` (service-role only) to atomically reserve the code for up to 30 seconds. Any failure here — not found, already used, expired, over its own 5-attempt cap, or already claimed by a concurrent call — answers the single generic `INVALID_CODE`, never a more specific reason (so a caller cannot tell a near-miss from a wrong guess).
 4. Creates a Supabase Auth user (`device-<uuid>@device.parkos.internal`, a random password, `app_metadata = {role: "device", device_id, facility_id}` — the exact claims `device_facility()` in `0010_rls.sql` checks) and the matching `devices` row.
 5. Burns the code only once both of those succeed. If either step fails, the code is released immediately (not left to expire its 30-second reservation) and, if the `devices` insert is what failed, the just-created Auth user is deleted to avoid leaving a live credential nobody can use.

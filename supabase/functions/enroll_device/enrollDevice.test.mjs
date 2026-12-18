@@ -123,7 +123,7 @@ test("handleEnrollRequest rejects a malformed body before touching the IP limite
 });
 
 test("handleEnrollRequest answers RATE_LIMITED without ever looking at the code once the IP is over the limit", async () => {
-  // The limiter itself is now a single atomic DB call (record_enrollment_attempt(), 0020); this only checks that
+  // The limiter itself is now a single atomic DB call (record_enrollment_attempt(), 0021); this only checks that
   // handleEnrollRequest reacts correctly to its boolean answer, not the sliding-window arithmetic, which is
   // pgTAP-tested at the SQL level (enroll_device.test.sql) where the race it closes actually lives.
   const { deps, calls } = setup({ ipAllowed: false });
