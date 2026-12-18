@@ -11,7 +11,7 @@ import type { DeviceCredentials } from "../src/auth/enrollment";
 const CREDENTIALS: DeviceCredentials = {
   deviceId: "5b0c6a1e-8f7d-4c3a-9e2b-1a2b3c4d5e6f",
   email: "device-5b0c6a1e@device.parkos.internal",
-  password: "dGhpcy1pcy1hLTMyLWJ5dGUtcmFuZG9tLXBhc3N3b3Jk",
+  password: "test-device-password-".repeat(2).slice(0, 44), // no entropy: nothing for a secret scanner to flag
   facilityId: "0190a000-0000-7000-8000-000000000001",
 };
 

@@ -20,7 +20,9 @@ import {
 
 const DEVICE_ID_V4 = "5b0c6a1e-8f7d-4c3a-9e2b-1a2b3c4d5e6f"; // the server mints a v4, not a v7
 const FACILITY_ID = "0190a000-0000-7000-8000-000000000001";
-const PASSWORD = "dGhpcy1pcy1hLTMyLWJ5dGUtcmFuZG9tLXBhc3N3b3Jk"; // 44 chars, like base64 of 32 bytes
+// A fixture of the real password's length (44 characters) but with no entropy, so a secret scanner has
+// nothing to flag.
+const PASSWORD = "test-device-password-".repeat(2).slice(0, 44);
 const GOOD_BODY = {
   device_id: DEVICE_ID_V4,
   email: `device-${DEVICE_ID_V4}@device.parkos.internal`,
