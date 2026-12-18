@@ -106,7 +106,7 @@ const LOCKOUT_KEY = "gate.lockout";
 const LANGUAGE_KEY = "gate.language";
 
 /** SecureKv adapter over the allowed expo-secure-store module (never MMKV; logs never see it). */
-const secureKv: SecureKv & LockoutStorage = {
+export const secureKv: SecureKv & LockoutStorage = {
   get: (key) => SecureStore.getItemAsync(key),
   set: (key, value) => SecureStore.setItemAsync(key, value),
   delete: (key) => SecureStore.deleteItemAsync(key),
