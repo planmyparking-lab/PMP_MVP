@@ -50,6 +50,18 @@ The app runs a labeled **DEV_FAKE** runtime until the sync client lands:
 | i18n (en/hi, parity-checked)         | `src/i18n/*` — default language Hindi                                          |
 | Diagnostics/log (scrubbed)           | `src/lib/{buildMode,diag,log}.ts`                                              |
 
+## Enrollment (GATE-09, IC-05)
+
+`app/(auth)/enroll.tsx` scans (or takes a typed) one-time code, names the phone, and redeems the
+code with the `enroll_device` Edge Function (`src/auth/enrollment.ts`, written against the contract
+in PR #106). The email and password it returns once are saved in `expo-secure-store`
+(`src/auth/deviceCredentials.ts`); they never reach the log or the screen. A phone that already
+holds credentials, or whose stored record cannot be read, is not offered a second enrollment.
+Needs `EXPO_PUBLIC_SUPABASE_URL` (https, or a local stack) and `EXPO_PUBLIC_SUPABASE_ANON_KEY`.
+The server-assigned `device_id` is a UUID but not a v7, so it is kept as given and not run through
+the local device-id check. **Not run against a real server**, and it only stores the identity: the
+shell still runs on the demo data and starts no session or sync.
+
 ## Download sync (SYNC-03), not wired into the shell yet
 
 `@pmp/sync-rules` defines the pull; the Gate side is `SqliteConfigStore` (the `ConfigStore` and
